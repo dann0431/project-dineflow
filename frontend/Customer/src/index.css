@@ -1,0 +1,44 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Noto+Sans+Ethiopic:wght@500;600;700;800&display=swap');
+
+:root {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  color: #0F172A;
+  background: #F1F5F9;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  --navy: #F1F5F9;
+  --card: #FFFFFF;
+  --card-raised: #FFFFFF;
+  --border: #E2E8F0;
+  --text: #0F172A;
+  --muted: #64748B;
+  --orange: #2563EB;
+  --orange-soft: rgba(37, 99, 235, .10);
+  --red: #EF4444;
+  --green: #10B981;
+  --amber: #F59E0B;
+}
+
+* { box-sizing: border-box; }
+html { min-width: 320px; scroll-behavior: smooth; background: var(--navy); }
+body { margin: 0; min-width: 320px; min-height: 100vh; font-size: 16px; line-height: 1.5; background: var(--navy); }
+button, input, select, textarea { font: inherit; }
+button { color: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 3px solid #2563EB;
+  outline-offset: 3px;
+}
+h1, h2, h3, h4, p { margin-top: 0; }
+h1, h2, h3, h4 { font-weight: 800; letter-spacing: -.04em; line-height: 1.15; }
+a { color: inherit; }
+.amharic-mode, .amharic-mode * { font-family: 'Noto Sans Ethiopic', sans-serif; }
+.amharic-mode h1, .amharic-mode h2, .amharic-mode h3, .amharic-mode h4 { letter-spacing: 0; line-height: 1.3; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
