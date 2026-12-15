@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import ProtectedSuperAdminRoute from './routes/ProtectedSuperAdminRoute.jsx';
 import { useAuth } from './context/AuthContext.jsx';
-import { getData, subscribe, createVenue, updateVenue, setVenueStatus, updateSubscriptionStatus, deleteVenue, recordPayment, updateTicket, addTicketMessage, saveSettings, savePlan, deletePlan, markNotificationRead, markAllNotificationsRead, resetDemoData, resetAdminPassword } from './services/localDataService.js';
-import { API_BASE_URL, getPlatformData } from './services/platformApi.js';
+import { getData, subscribe, createVenue as createLocalVenue, updateVenue as updateLocalVenue, setVenueStatus, updateSubscriptionStatus, deleteVenue, recordPayment, updateTicket, addTicketMessage, saveSettings, savePlan, deletePlan, markNotificationRead, markAllNotificationsRead, resetDemoData, resetAdminPassword } from './services/localDataService.js';
+import { API_BASE_URL, createPlatformVenue, getPlatformData, updatePlatformVenue } from './services/platformApi.js';
 import { getSavedLanguage, getTranslation, saveLanguage } from './i18n/translations.js';
 import StatusBadge from './components/common/StatusBadge.jsx';
 import VenueAvatar from './components/common/VenueAvatar.jsx';
@@ -22,6 +22,28 @@ const navigation = [
 const currency = (value) => `ETB ${Math.round(Number(value || 0)).toLocaleString('en-US')}`;
 const niceDate = (date) => date ? new Date(`${date}T00:00:00`).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
 const initials = (name = '') => name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
+const verificationLabel = (status) => ({ verified: 'Verified', rejected: 'Rejected' })[status] || 'Pending';
+const formatVerifiedAt = (value) => {
+  const date = value ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime())
+    ? date.toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })
+    : '—';
+};
+const platformVenuePayload = ({ name, phone, location, city, country, tin_number, license_number, verification_status }) => ({
+  name,
+  phone: phone || null,
+  address: location || [city, country].filter(Boolean).join(', ') || null,
+  tin_number: tin_number || null,
+  license_number: license_number || null,
+  verification_status: verification_status || 'pending',
+});
+const localPlatformFields = (venue) => ({
+  databaseId: Number(venue.id),
+  tin_number: venue.tin_number || '',
+  license_number: venue.license_number || '',
+  verification_status: venue.verification_status || 'pending',
+  verified_at: venue.verified_at || null,
+});
 
 function App() {
   const { user } = useAuth();
@@ -85,6 +107,10 @@ function App() {
         adminName: existing?.adminName || '',
         adminEmail: existing?.adminEmail || '',
         phone: row.phone || existing?.phone || '',
+        tin_number: row.tin_number ?? existing?.tin_number ?? '',
+        license_number: row.license_number ?? existing?.license_number ?? '',
+        verification_status: row.verification_status || existing?.verification_status || 'pending',
+        verified_at: row.verified_at || existing?.verified_at || null,
         country: existing?.country || '',
         city: existing?.city || row.address || '',
         location: row.address || existing?.location || '',
@@ -105,7 +131,11 @@ function App() {
       };
     })
     : data.venues;
-  const platformView = { ...data, venues: liveVenues };
+  const liveVenueIds = new Set(liveVenues.map((venue) => venue.id));
+  const platformVenues = platformData?.venues
+    ? [...liveVenues, ...data.venues.filter((venue) => !liveVenueIds.has(venue.id))]
+    : liveVenues;
+  const platformView = { ...data, venues: platformVenues };
 
   return (
     <ProtectedSuperAdminRoute>
@@ -262,7 +292,7 @@ function Venues({ data, t, query, setQuery, onCreate, onSelect }) {
   const pageSize = 6;
   const filtered = useMemo(() => {
     const term = query.toLowerCase();
-    const rows = data.venues.filter((venue) => (filter === 'All venues' || venue.status === filter) && `${venue.name} ${venue.id} ${venue.adminEmail} ${venue.owner} ${venue.city} ${venue.plan}`.toLowerCase().includes(term));
+    const rows = data.venues.filter((venue) => (filter === 'All venues' || venue.status === filter) && `${venue.name} ${venue.id} ${venue.adminEmail} ${venue.owner} ${venue.city} ${venue.plan} ${venue.tin_number || ''} ${venue.license_number || ''}`.toLowerCase().includes(term));
     if (sort === 'Name A–Z') rows.sort((a, b) => a.name.localeCompare(b.name));
     else if (sort === 'MRR: high to low') rows.sort((a, b) => b.fee - a.fee);
     else rows.sort((a, b) => b.registered.localeCompare(a.registered));
@@ -273,7 +303,7 @@ function Venues({ data, t, query, setQuery, onCreate, onSelect }) {
     <SectionHeading t={t} eyebrow="TENANT MANAGEMENT" title="Restaurants & Hotels" subtitle="Manage every venue connected to your DineFlow platform." action={<button className="button button-primary" onClick={onCreate}>＋ {t('Register new venue')}</button>} />
     <div className="summary-strip"><div><span className="summary-icon blue">⌂</span><span><small>Total venues</small><b>{data.venues.length}</b></span></div><div><span className="summary-icon green">✓</span><span><small>Active</small><b>{data.venues.filter((venue) => venue.status === 'Active').length}</b></span></div><div><span className="summary-icon amber">◷</span><span><small>On trial</small><b>{data.venues.filter((venue) => venue.status === 'Trial').length}</b></span></div><div><span className="summary-icon red">⊘</span><span><small>Suspended</small><b>{data.venues.filter((venue) => venue.status === 'Suspended').length}</b></span></div><div className="summary-extra"><small>Platform occupancy</small><div className="occupancy"><i style={{ width: `${data.venues.length ? Math.min(100, data.venues.filter((venue) => venue.status === 'Active').length / data.venues.length * 100) : 0}%` }} /></div><span>{data.venues.length ? Math.round(data.venues.filter((venue) => venue.status === 'Active').length / data.venues.length * 100) : 0}% active</span></div></div>
     <section className="panel data-panel"><div className="table-toolbar"><div><h2>All venues <span className="count-badge">{filtered.length}</span></h2><p>View and manage your tenant accounts</p></div><div className="table-filters"><div className="table-search"><span>⌕</span><input value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search venues..." /></div><select value={filter} onChange={(event) => { setFilter(event.target.value); setPage(1); }}><option value="All venues">All venues</option><option value="Active">Active</option><option value="Trial">Trial</option><option value="Suspended">Suspended</option></select><select value={sort} onChange={(event) => setSort(event.target.value)}><option>Newest first</option><option>Name A–Z</option><option>MRR: high to low</option></select></div></div>
-      <div className="table-scroll"><table><thead><tr><th>VENUE</th><th>OWNER / ADMIN</th><th>LOCATION</th><th>SUBSCRIPTION</th><th>STATUS</th><th>REGISTERED</th><th>NEXT PAYMENT</th><th></th></tr></thead><tbody>{visible.map((venue) => <tr key={venue.id} onClick={() => onSelect(venue)}><td><div className="venue-cell"><VenueAvatar venue={venue} /><span><b>{venue.name}</b><small>{venue.venueId} <i className={venue.demo ? 'demo-tag' : 'custom-tag'}>{venue.demo ? 'DEMO' : 'NEW'}</i></small></span></div></td><td><b>{venue.owner}</b><small>{venue.adminEmail}</small></td><td><b>{venue.city}, {venue.country}</b><small>{venue.phone}</small></td><td><span className="plan-pill plan-color-1">{venue.plan}</span><small className="table-subtext">{currency(venue.fee)} / {venue.billingCycle === 'Annual' ? 'yr' : 'mo'}</small></td><td><StatusBadge status={venue.status} /></td><td>{niceDate(venue.registered)}</td><td>{niceDate(venue.nextPayment)}</td><td><button className="row-more" aria-label={`Open ${venue.name}`} onClick={(event) => { event.stopPropagation(); onSelect(venue); }}>•••</button></td></tr>)}</tbody></table></div>
+      <div className="table-scroll"><table><thead><tr><th>VENUE</th><th>OWNER / ADMIN</th><th>LOCATION</th><th>SUBSCRIPTION</th><th>STATUS</th><th>LEGAL VERIFICATION</th><th>REGISTERED</th><th>NEXT PAYMENT</th><th></th></tr></thead><tbody>{visible.map((venue) => <tr key={venue.id} onClick={() => onSelect(venue)}><td><div className="venue-cell"><VenueAvatar venue={venue} /><span><b>{venue.name}</b><small>{venue.venueId} <i className={venue.demo ? 'demo-tag' : 'custom-tag'}>{venue.demo ? 'DEMO' : 'NEW'}</i></small></span></div></td><td><b>{venue.owner}</b><small>{venue.adminEmail}</small></td><td><b>{venue.city}, {venue.country}</b><small>{venue.phone}</small></td><td><span className="plan-pill plan-color-1">{venue.plan}</span><small className="table-subtext">{currency(venue.fee)} / {venue.billingCycle === 'Annual' ? 'yr' : 'mo'}</small></td><td><StatusBadge status={venue.status} /></td><td><StatusBadge status={verificationLabel(venue.verification_status)} />{venue.tin_number && <small className="verification-table-detail">TIN: {venue.tin_number}</small>}{venue.license_number && <small className="verification-table-detail">License: {venue.license_number}</small>}{venue.verification_status === 'verified' && venue.verified_at && <small className="verification-table-detail">{formatVerifiedAt(venue.verified_at)}</small>}</td><td>{niceDate(venue.registered)}</td><td>{niceDate(venue.nextPayment)}</td><td><button className="row-more" aria-label={`Open ${venue.name}`} onClick={(event) => { event.stopPropagation(); onSelect(venue); }}>•••</button></td></tr>)}</tbody></table></div>
       {visible.length === 0 && <div className="empty-state"><span>⌕</span><b>No venues found</b><p>Try adjusting your search or filters.</p></div>}
       <div className="table-pagination"><span>Showing <b>{filtered.length ? (page - 1) * pageSize + 1 : 0}–{Math.min(page * pageSize, filtered.length)}</b> of <b>{filtered.length}</b> venues</span><div><button disabled={page === 1} onClick={() => setPage(page - 1)}>← Previous</button><span className="page-current">{page}</span><button disabled={page * pageSize >= filtered.length} onClick={() => setPage(page + 1)}>Next →</button></div></div>
     </section>
@@ -429,7 +459,8 @@ function ConfirmModal({ title, body, confirm, danger, onCancel, onConfirm }) {
 function RegisterModal({ data, onClose, onSuccess, onError }) {
   const [step, setStep] = useState(1);
   const [error, setError] = useState('');
-  const [form, setForm] = useState({ name: '', type: 'Restaurant', logoUrl: '', logoInitials: '', description: '', country: 'Ethiopia', city: '', location: '', phone: '', contactEmail: '', ownerName: '', ownerEmail: '', ownerPhone: '', adminName: '', adminEmail: '', password: '', confirmPassword: '', plan: 'Standard', billingCycle: 'Monthly', startDate: new Date().toISOString().slice(0, 10), expirationDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10), paymentStatus: 'Pending' });
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({ name: '', type: 'Restaurant', logoUrl: '', logoInitials: '', description: '', country: 'Ethiopia', city: '', location: '', phone: '', contactEmail: '', tin_number: '', license_number: '', verification_status: 'pending', confirmVerified: false, ownerName: '', ownerEmail: '', ownerPhone: '', adminName: '', adminEmail: '', password: '', confirmPassword: '', plan: 'Standard', billingCycle: 'Monthly', startDate: new Date().toISOString().slice(0, 10), expirationDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10), paymentStatus: 'Pending' });
   const update = (key, value) => setForm((current) => ({ ...current, [key]: value }));
   const setPlan = (planName) => {
     const plan = data.plans.find((item) => item.name === planName);
@@ -448,25 +479,42 @@ function RegisterModal({ data, onClose, onSuccess, onError }) {
     return '';
   };
   const next = () => { const message = validateStep(); if (message) return setError(message); setError(''); setStep(Math.min(5, step + 1)); };
-  const submit = () => {
+  const submit = async () => {
     const message = validateStep();
     if (message) return setError(message);
+    if (form.verification_status === 'verified' && !form.confirmVerified) {
+      setStep(1);
+      return setError('Confirm that the venue registration documents have been reviewed before marking it verified.');
+    }
     if (data.venues.some((venue) => [venue.adminEmail.toLowerCase(), venue.ownerEmail.toLowerCase()].includes(form.adminEmail.toLowerCase()) || [venue.adminEmail.toLowerCase(), venue.ownerEmail.toLowerCase()].includes(form.ownerEmail.toLowerCase()))) return setError('An owner or admin account already uses one of these emails.');
+    setSaving(true);
     try {
-      createVenue(form);
-      onSuccess(`${form.name} was registered successfully.`);
-    } catch (reason) { setError(reason.message); onError(reason); }
+      const localVenue = createLocalVenue(form);
+      try {
+        const platformVenue = await createPlatformVenue(platformVenuePayload(form));
+        if (platformVenue?.id == null) throw new Error('Backend response did not include a venue ID.');
+        updateLocalVenue(localVenue.id, localPlatformFields(platformVenue));
+        onSuccess(`${form.name} was registered and synchronized successfully.`);
+      } catch (syncError) {
+        onSuccess(`${form.name} was registered locally; backend sync failed: ${syncError.message}`);
+      }
+    } catch (reason) {
+      setError(reason.message);
+      onError(reason);
+    } finally {
+      setSaving(false);
+    }
   };
   const field = (label, key, props = {}) => <label>{label}<input {...props} value={form[key]} onChange={(event) => update(key, event.target.value)} /></label>;
   return <ModalFrame title="Register a new venue" subtitle="Set up a restaurant or hotel tenant in your platform." onClose={onClose} wide><div className="stepper">{['Venue details', 'Owner info', 'Admin account', 'Subscription', 'Review & create'].map((label, index) => <div key={label} className={`${step === index + 1 ? 'step-current' : ''} ${step > index + 1 ? 'step-done' : ''}`}><span>{step > index + 1 ? '✓' : index + 1}</span><small>{label}</small></div>)}</div>
     <div className="register-form">
-      {step === 1 && <><div className="form-section-title"><b>Venue details</b><small>First, tell us about the new location.</small></div><div className="form-grid">{field('Venue name *', 'name', { placeholder: 'e.g. Addis Garden Restaurant' })}<label>Venue type *<select value={form.type} onChange={(event) => update('type', event.target.value)}><option>Restaurant</option><option>Hotel</option></select></label>{field('Logo URL (optional)', 'logoUrl', { type: 'url', placeholder: 'https://example.com/logo.png' })}{field('Logo initials (optional)', 'logoInitials', { maxLength: 3, placeholder: 'e.g. AG' })}<label>Country<select value={form.country} onChange={(event) => update('country', event.target.value)}><option>Ethiopia</option><option>Kenya</option><option>Other</option></select></label>{field('City *', 'city', { placeholder: 'Addis Ababa' })}{field('Location / address', 'location', { placeholder: 'Street, neighborhood, city' })}{field('Contact phone *', 'phone', { placeholder: '+251 9XX XXX XXX' })}{field('Contact email *', 'contactEmail', { type: 'email', placeholder: 'hello@venue.com' })}<label className="full-field">Description<textarea value={form.description} onChange={(event) => update('description', event.target.value)} placeholder="A short introduction to this venue" rows="3" /></label></div></>}
+      {step === 1 && <><div className="form-section-title"><b>Venue details</b><small>First, tell us about the new location.</small></div><div className="form-grid">{field('Venue name *', 'name', { placeholder: 'e.g. Addis Garden Restaurant' })}<label>Venue type *<select value={form.type} onChange={(event) => update('type', event.target.value)}><option>Restaurant</option><option>Hotel</option></select></label>{field('Logo URL (optional)', 'logoUrl', { type: 'url', placeholder: 'https://example.com/logo.png' })}{field('Logo initials (optional)', 'logoInitials', { maxLength: 3, placeholder: 'e.g. AG' })}<label>Country<select value={form.country} onChange={(event) => update('country', event.target.value)}><option>Ethiopia</option><option>Kenya</option><option>Other</option></select></label>{field('City *', 'city', { placeholder: 'Addis Ababa' })}{field('Location / address', 'location', { placeholder: 'Street, neighborhood, city' })}{field('Contact phone *', 'phone', { placeholder: '+251 9XX XXX XXX' })}{field('Contact email *', 'contactEmail', { type: 'email', placeholder: 'hello@venue.com' })}{field('TIN', 'tin_number', { placeholder: 'Tax Identification Number' })}{field('Business / Trade License Number', 'license_number', { placeholder: 'License number' })}<label>Legal verification status<select value={form.verification_status} onChange={(event) => setForm((current) => ({ ...current, verification_status: event.target.value, confirmVerified: false }))}><option value="pending">Pending</option><option value="verified">Verified</option><option value="rejected">Rejected</option></select></label>{form.verification_status === 'verified' && <label className="checkbox-label verification-confirm"><input type="checkbox" checked={form.confirmVerified} onChange={(event) => update('confirmVerified', event.target.checked)} />I confirm the legal registration documents have been reviewed.</label>}<label className="full-field">Description<textarea value={form.description} onChange={(event) => update('description', event.target.value)} placeholder="A short introduction to this venue" rows="3" /></label></div></>}
       {step === 2 && <><div className="form-section-title"><b>Owner information</b><small>Primary business owner and point of contact.</small></div><div className="form-grid">{field('Owner full name *', 'ownerName', { placeholder: 'Full name' })}{field('Owner email *', 'ownerEmail', { type: 'email', placeholder: 'owner@venue.com' })}{field('Owner phone', 'ownerPhone', { placeholder: '+251 9XX XXX XXX' })}</div><div className="info-callout">The owner contact is used for billing notices and platform communications.</div></>}
       {step === 3 && <><div className="form-section-title"><b>Restaurant / Hotel Admin account</b><small>Create the initial venue administrator account.</small></div><div className="form-grid">{field('Admin full name *', 'adminName', { placeholder: 'Full name' })}{field('Admin email *', 'adminEmail', { type: 'email', placeholder: 'admin@venue.com' })}{field('Temporary password *', 'password', { type: 'password', placeholder: 'At least 8 characters' })}{field('Confirm password *', 'confirmPassword', { type: 'password', placeholder: 'Repeat password' })}</div><div className="info-callout">This creates a Restaurant/Hotel Admin actor. Staff operate the Kitchen KDS under the venue’s role boundary.</div></>}
       {step === 4 && <><div className="form-section-title"><b>Choose a subscription</b><small>Set plan, billing cadence, and the initial payment status.</small></div><div className="modal-plan-choices">{data.plans.filter((plan) => plan.active).map((plan) => <button type="button" onClick={() => setPlan(plan.name)} className={`modal-plan-choice ${form.plan === plan.name ? 'active-choice' : ''}`} key={plan.id}><b>{plan.name}</b><small>{currency(form.billingCycle === 'Annual' ? plan.annual : plan.monthly)} / {form.billingCycle === 'Annual' ? 'year' : 'month'}</small></button>)}</div><div className="form-grid"><label>Billing cycle<select value={form.billingCycle} onChange={(event) => changeCycle(event.target.value)}><option>Monthly</option><option>Annual</option></select></label>{field('Start date', 'startDate', { type: 'date' })}{field('Expiration / renewal date', 'expirationDate', { type: 'date' })}<label>Initial payment status<select value={form.paymentStatus} onChange={(event) => update('paymentStatus', event.target.value)}><option>Pending</option><option>Paid</option></select></label></div><div className="fee-preview"><span>Subscription fee</span><b>{currency(fee)} <small>/ {form.billingCycle === 'Annual' ? 'year' : 'month'}</small></b></div></>}
-      {step === 5 && <><div className="form-section-title"><b>Review and create</b><small>Confirm the tenant details before creating the account.</small></div><div className="review-grid"><div><small>Venue</small><b>{form.name || '—'}</b><span>{form.type} · {form.city || 'Location not set'}</span></div><div><small>Owner contact</small><b>{form.ownerName || '—'}</b><span>{form.ownerEmail || '—'}</span></div><div><small>Venue admin</small><b>{form.adminName || '—'}</b><span>{form.adminEmail || '—'}</span></div><div><small>Subscription</small><b>{form.plan} · {form.billingCycle}</b><span>{currency(fee)} · Payment {form.paymentStatus}</span></div></div><div className="review-confirmation">✓ A unique venue ID, initial admin account, subscription, invoice record, and audit event will be created.</div></>}
+      {step === 5 && <><div className="form-section-title"><b>Review and create</b><small>Confirm the tenant details before creating the account.</small></div><div className="review-grid"><div><small>Venue</small><b>{form.name || '—'}</b><span>{form.type} · {form.city || 'Location not set'}</span></div><div><small>Owner contact</small><b>{form.ownerName || '—'}</b><span>{form.ownerEmail || '—'}</span></div><div><small>Venue admin</small><b>{form.adminName || '—'}</b><span>{form.adminEmail || '—'}</span></div><div><small>Subscription</small><b>{form.plan} · {form.billingCycle}</b><span>{currency(fee)} · Payment {form.paymentStatus}</span></div><div><small>Legal registration</small><b>TIN: {form.tin_number || 'Not provided'}</b><span>License: {form.license_number || 'Not provided'} · {verificationLabel(form.verification_status)}</span></div></div><div className="review-confirmation">✓ A unique venue ID, initial admin account, subscription, invoice record, and audit event will be created.</div></>}
       {error && <div className="form-alert">{error}</div>}
-    </div><div className="modal-actions"><button className="button button-secondary" onClick={() => step === 1 ? onClose() : setStep(step - 1)}>{step === 1 ? 'Cancel' : '← Back'}</button>{step < 5 ? <button className="button button-primary" onClick={next}>Continue <span>→</span></button> : <button className="button button-primary" onClick={submit}>Create venue <span>✓</span></button>}</div>
+    </div><div className="modal-actions"><button className="button button-secondary" onClick={() => step === 1 ? onClose() : setStep(step - 1)}>{step === 1 ? 'Cancel' : '← Back'}</button>{step < 5 ? <button className="button button-primary" onClick={next}>Continue <span>→</span></button> : <button className="button button-primary" onClick={submit} disabled={saving}>{saving ? 'Saving…' : 'Create venue'} <span>✓</span></button>}</div>
   </ModalFrame>;
 }
 
@@ -475,13 +523,91 @@ function VenueModal({ venue: initialVenue, data, onClose, onSuccess, onError }) 
   const [editing, setEditing] = useState(false);
   const [confirm, setConfirm] = useState('');
   const [message, setMessage] = useState('');
+  const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
   const [showAllPayments, setShowAllPayments] = useState(false);
-  const [form, setForm] = useState({ name: initialVenue?.name || '', owner: initialVenue?.owner || '', adminEmail: initialVenue?.adminEmail || '', phone: initialVenue?.phone || '', city: initialVenue?.city || '', plan: initialVenue?.plan || 'Basic', billingCycle: initialVenue?.billingCycle || 'Monthly' });
+  const [form, setForm] = useState({
+    name: initialVenue?.name || '',
+    owner: initialVenue?.owner || '',
+    adminEmail: initialVenue?.adminEmail || '',
+    phone: initialVenue?.phone || '',
+    city: initialVenue?.city || '',
+    plan: initialVenue?.plan || 'Basic',
+    billingCycle: initialVenue?.billingCycle || 'Monthly',
+    tin_number: initialVenue?.tin_number || '',
+    license_number: initialVenue?.license_number || '',
+    verification_status: initialVenue?.verification_status || 'pending',
+    confirmVerified: false,
+  });
+  const changeForm = (key, value) => setForm((current) => ({ ...current, [key]: value }));
+  const toggleEdit = () => {
+    if (!editing) {
+      setForm({
+        name: venue.name || '',
+        owner: venue.owner || '',
+        adminEmail: venue.adminEmail || '',
+        phone: venue.phone || '',
+        city: venue.city || '',
+        plan: venue.plan || 'Basic',
+        billingCycle: venue.billingCycle || 'Monthly',
+        tin_number: venue.tin_number || '',
+        license_number: venue.license_number || '',
+        verification_status: venue.verification_status || 'pending',
+        confirmVerified: false,
+      });
+      setFormError('');
+    }
+    setEditing(!editing);
+  };
   if (!venue) return null;
   const payments = data.payments.filter((payment) => payment.venueId === venue.id);
-  const save = () => {
-    try { updateVenue(venue.id, form); setVenue({ ...venue, ...form }); setEditing(false); onSuccess('Venue profile updated.'); }
-    catch (error) { onError(error); }
+  const save = async () => {
+    if (
+      form.verification_status === 'verified' &&
+      venue.verification_status !== 'verified' &&
+      !form.confirmVerified
+    ) {
+      setFormError('Confirm that the legal registration documents have been reviewed before marking this venue verified.');
+      return;
+    }
+    setSaving(true);
+    setFormError('');
+    const changes = { ...form };
+    delete changes.confirmVerified;
+    try {
+      updateLocalVenue(venue.id, changes);
+      let updatedVenue = { ...venue, ...changes };
+      if (changes.verification_status === 'verified') {
+        updatedVenue.verified_at = venue.verified_at || new Date().toISOString();
+      }
+      if (venue.databaseId) {
+        try {
+          const platformVenue = await updatePlatformVenue(
+            venue.databaseId,
+            platformVenuePayload({
+              ...form,
+              location: form.city,
+              country: venue.country,
+            })
+          );
+          const platformFields = localPlatformFields(platformVenue);
+          updateLocalVenue(venue.id, platformFields);
+          updatedVenue = { ...updatedVenue, ...platformFields };
+        } catch (syncError) {
+          setVenue(updatedVenue);
+          setEditing(false);
+          onSuccess(`Venue profile saved locally; backend sync failed: ${syncError.message}`);
+          return;
+        }
+      }
+      setVenue(updatedVenue);
+      setEditing(false);
+      onSuccess(venue.databaseId ? 'Venue profile updated and synchronized.' : 'Venue profile updated.');
+    } catch (error) {
+      onError(error);
+    } finally {
+      setSaving(false);
+    }
   };
   const subscription = data.subscriptions.find((item) => item.venueId === venue.id);
   const statusAction = () => {
@@ -500,10 +626,11 @@ function VenueModal({ venue: initialVenue, data, onClose, onSuccess, onError }) 
       onSuccess(`${venue.name} ${next === 'Active' ? 'activated' : 'suspended'}.`);
     } catch (error) { onError(error); }
   };
-  return <ModalFrame title={venue.name} subtitle={`Venue profile · ${venue.venueId}`} onClose={onClose} wide><div className="venue-modal-body"><div className="venue-profile-banner"><VenueAvatar venue={venue} className="large-avatar" /><span><b>{venue.name}</b><small>{venue.type} · {venue.city}, {venue.country}</small><div><StatusBadge status={venue.status} /> {venue.demo ? <i className="demo-tag">DEMO RECORD</i> : <i className="custom-tag">USER-ENTERED</i>}</div></span><button className="button button-secondary" onClick={() => setEditing(!editing)}>{editing ? 'Cancel edit' : '✎ Edit venue'}</button></div>
+  return <ModalFrame title={venue.name} subtitle={`Venue profile · ${venue.venueId}`} onClose={onClose} wide><div className="venue-modal-body"><div className="venue-profile-banner"><VenueAvatar venue={venue} className="large-avatar" /><span><b>{venue.name}</b><small>{venue.type} · {venue.city}, {venue.country}</small><div><StatusBadge status={venue.status} /><StatusBadge status={verificationLabel(venue.verification_status)} /> {venue.demo ? <i className="demo-tag">DEMO RECORD</i> : <i className="custom-tag">USER-ENTERED</i>}</div></span><button className="button button-secondary" onClick={toggleEdit}>{editing ? 'Cancel edit' : '✎ Edit venue'}</button></div>
       <div className="venue-detail-stats"><div><small>Subscription plan</small><b>{venue.plan}</b></div><div><small>Recurring fee</small><b>{currency(venue.fee)} / {venue.billingCycle === 'Annual' ? 'yr' : 'mo'}</b></div><div><small>Registered</small><b>{niceDate(venue.registered)}</b></div><div><small>Next payment</small><b>{niceDate(venue.nextPayment)}</b></div><div><small>Users</small><b>{venue.users}</b></div><div><small>Orders this month</small><b>{venue.orders.toLocaleString()}</b></div></div>
-      {editing && <div className="venue-edit-grid"><label>Venue name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label><label>Owner name<input value={form.owner} onChange={(event) => setForm({ ...form, owner: event.target.value })} /></label><label>Admin email<input type="email" value={form.adminEmail} onChange={(event) => setForm({ ...form, adminEmail: event.target.value })} /></label><label>Phone<input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label><label>City<input value={form.city} onChange={(event) => setForm({ ...form, city: event.target.value })} /></label><label>Plan<select value={form.plan} onChange={(event) => setForm({ ...form, plan: event.target.value })}>{data.plans.map((plan) => <option key={plan.id}>{plan.name}</option>)}</select></label><label>Billing cycle<select value={form.billingCycle} onChange={(event) => setForm({ ...form, billingCycle: event.target.value })}><option>Monthly</option><option>Annual</option></select></label><button className="button button-primary" onClick={save}>Save venue changes</button></div>}
+      {editing && <div className="venue-edit-grid"><label>Venue name<input value={form.name} onChange={(event) => changeForm('name', event.target.value)} /></label><label>Owner name<input value={form.owner} onChange={(event) => changeForm('owner', event.target.value)} /></label><label>Admin email<input type="email" value={form.adminEmail} onChange={(event) => changeForm('adminEmail', event.target.value)} /></label><label>Phone<input value={form.phone} onChange={(event) => changeForm('phone', event.target.value)} /></label><label>City<input value={form.city} onChange={(event) => changeForm('city', event.target.value)} /></label><label>Plan<select value={form.plan} onChange={(event) => changeForm('plan', event.target.value)}>{data.plans.map((plan) => <option key={plan.id}>{plan.name}</option>)}</select></label><label>Billing cycle<select value={form.billingCycle} onChange={(event) => changeForm('billingCycle', event.target.value)}><option>Monthly</option><option>Annual</option></select></label><label>TIN<input value={form.tin_number} onChange={(event) => changeForm('tin_number', event.target.value)} placeholder="Tax Identification Number" /></label><label>Business / Trade License Number<input value={form.license_number} onChange={(event) => changeForm('license_number', event.target.value)} placeholder="License number" /></label><label>Legal verification status<select value={form.verification_status} onChange={(event) => { setForm((current) => ({ ...current, verification_status: event.target.value, confirmVerified: false })); setFormError(''); }}><option value="pending">Pending</option><option value="verified">Verified</option><option value="rejected">Rejected</option></select></label>{form.verification_status === 'verified' && venue.verification_status !== 'verified' && <label className="checkbox-label verification-confirm"><input type="checkbox" checked={form.confirmVerified} onChange={(event) => changeForm('confirmVerified', event.target.checked)} />I confirm the legal registration documents have been reviewed.</label>}{formError && <div className="form-alert verification-form-error">{formError}</div>}<button className="button button-primary" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save venue changes'}</button></div>}
       <div className="venue-info-grid"><div><small>OWNER</small><b>{venue.owner}</b><span>{venue.ownerEmail}</span></div><div><small>RESTAURANT / HOTEL ADMIN</small><b>{venue.adminName}</b><span>{venue.adminEmail}</span></div><div><small>LOCATION & CONTACT</small><b>{venue.location || `${venue.city}, ${venue.country}`}</b><span>{venue.phone}</span></div></div>
+      <div className="venue-legal-details"><div><small>LEGAL VERIFICATION</small><StatusBadge status={verificationLabel(venue.verification_status)} /></div><div><small>TIN</small><b>{venue.tin_number || 'Not provided'}</b></div><div><small>BUSINESS / TRADE LICENSE</small><b>{venue.license_number || 'Not provided'}</b></div><div><small>VERIFIED AT</small><b>{venue.verification_status === 'verified' ? formatVerifiedAt(venue.verified_at) : '—'}</b></div></div>
       <div className="modal-subheading"><b>Recent payment history</b><span>{payments.length} records</span></div>{payments.slice(0, showAllPayments ? undefined : 4).map((payment) => <div className="payment-history-row" key={payment.id}><span><b>{payment.invoice}</b><small>{niceDate(payment.date)} · {payment.method}</small></span><b>{currency(payment.amount)}</b><StatusBadge status={payment.status} /></div>)}{payments.length > 4 && <button className="text-link" onClick={() => setShowAllPayments(!showAllPayments)}>{showAllPayments ? 'Show recent' : 'View all payment records'}</button>}
       {message && <div className="form-alert">{message}</div>}
       {confirm && <div className="inline-confirm"><span>{confirm === 'delete' ? `Permanently delete ${venue.name} and its subscription records?` : confirm === 'cancel-subscription' ? `Cancel ${venue.name}'s subscription? The tenant account will be suspended.` : `Are you sure you want to ${confirm} this venue?`}</span><button className="text-button" onClick={() => setConfirm('')}>Cancel</button><button className="text-button danger-text" onClick={() => { if (confirm === 'delete') { try { deleteVenue(venue.id); onSuccess(`${venue.name} deleted.`); } catch (error) { onError(error); } } else statusAction(); }}>Confirm</button></div>}

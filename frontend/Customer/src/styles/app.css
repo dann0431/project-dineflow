@@ -94,6 +94,7 @@ select option { background: var(--card); color: var(--text); }
 .dish-sold-out { opacity: .76; }
 .dish-photo-wrap { position: relative; height: 133px; overflow: hidden; background: #23395e; }
 .dish-photo { width: 100%; height: 100%; object-fit: cover; transition: transform .4s; }
+.dish-photo-placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: #8d9fbe; }
 .dish-card:hover .dish-photo { transform: scale(1.04); }
 .dish-photo-wrap::after { content: ''; position: absolute; inset: 35% 0 0; background: linear-gradient(transparent, rgba(6,18,40,.62)); pointer-events: none; }
 .dish-category-tag, .soldout-badge { position: absolute; z-index: 1; left: 10px; top: 10px; padding: 4px 7px; border: 1px solid rgba(255,255,255,.22); border-radius: 20px; background: rgba(8,24,52,.76); color: #f0eee8; font-size: 8px; text-transform: uppercase; letter-spacing: .06em; }

@@ -176,6 +176,7 @@
   .form-grid { grid-template-columns: 1fr !important; }
   .full-field { grid-column: span 1 !important; }
   .venue-detail-stats { grid-template-columns: repeat(2, 1fr) !important; }
+  .venue-legal-details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .venue-actions { flex-wrap: wrap; }
   .ticket-modal-grid { grid-template-columns: 1fr !important; }
   .ticket-controls { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; border-top: 1px solid #edf1f5; border-left: 0 !important; }

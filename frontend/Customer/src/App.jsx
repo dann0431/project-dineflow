@@ -506,10 +506,21 @@ function App() {
 function DishCard({ item, language, t, quantity, onQuantity, onNote }) {
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState('');
+  const [usingFallbackImage, setUsingFallbackImage] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
+  useEffect(() => {
+    setUsingFallbackImage(false);
+    setImageFailed(false);
+  }, [item.image_url, item.image]);
   const isAm = language === 'am';
+  const imageUrl = typeof item.image_url === 'string' ? item.image_url.trim() : '';
+  const imageSource = imageFailed ? '' : usingFallbackImage ? item.image : imageUrl || item.image;
   return (
     <article className={`dish-card${item.outOfStock ? ' dish-sold-out' : ''}`}>
-      <div className="dish-photo-wrap"><img src={item.image} alt="" className="dish-photo" loading="lazy" /><div className="dish-category-tag">{item.category.replace('-', ' ')}</div>{item.outOfStock && <span className="soldout-badge">{t('soldOut')} / አልቋል</span>}<button className="favorite-button" aria-label={`Save ${item.name} to favorites`}><Heart size={16} /></button></div>
+      <div className="dish-photo-wrap">{imageSource ? <img src={imageSource} alt={item.name} className="dish-photo" loading="lazy" onError={() => {
+        if (!usingFallbackImage && imageUrl && item.image && imageUrl !== item.image) setUsingFallbackImage(true);
+        else setImageFailed(true);
+      }} /> : <div className="dish-photo-placeholder"><Utensils size={30} /></div>}<div className="dish-category-tag">{item.category.replace('-', ' ')}</div>{item.outOfStock && <span className="soldout-badge">{t('soldOut')} / አልቋል</span>}<button className="favorite-button" aria-label={`Save ${item.name} to favorites`}><Heart size={16} /></button></div>
       <div className="dish-info"><div className="dish-title-row"><h3>{isAm ? item.nameAm : item.name}</h3><span className="dish-price">{formatMoney(item.price, language)}</span></div>
         <p className="dish-description">{item.description}</p>
         {item.allergies.length > 0 && <div className="allergy-list">{item.allergies.map((allergy) => <span key={allergy}>{allergy}</span>)}</div>}

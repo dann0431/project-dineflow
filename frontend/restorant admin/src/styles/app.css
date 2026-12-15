@@ -20,6 +20,7 @@
 .form-error{color:#dc2626;font-size:9px;margin-top:-8px}
 .sidebar-help{width:calc(100% - 2px);text-align:left;color:inherit;cursor:pointer}
 .sidebar-help:hover{background:#263449;border-color:#475569}
+.menu-image-preview{display:flex;align-items:center;min-height:56px;color:#94a3b8;font-size:9px}.menu-image-preview img{width:76px;height:56px;border:1px solid #e2e8f0;border-radius:7px;object-fit:cover}
 .sidebar-help>span:nth-child(2){display:grid;gap:3px;flex:1}
 .pagination button.current-page:disabled{opacity:1;cursor:default}
 .settings-nav button[aria-selected="true"]{background:#fff;color:#2563eb;border:1px solid var(--border)}

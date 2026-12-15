@@ -14,6 +14,8 @@ const pool = new Pool({
   ssl: { rejectUnauthorized: false },
 });
 
+const VENUE_VERIFICATION_STATUSES = ['pending', 'verified', 'rejected'];
+
 function errorMessage(err) {
   if (typeof err?.message === 'string' && err.message.trim()) return err.message;
   if (err?.code) return `Database error (${err.code})`;
@@ -52,20 +54,82 @@ app.get('/api/venues', async (req, res) => {
 
 app.post('/api/venues', async (req, res) => {
   try {
-    const { name, address = null, phone = null } = req.body;
+    const {
+      name,
+      address = null,
+      phone = null,
+      tin_number = null,
+      license_number = null,
+      verification_status = 'pending',
+    } = req.body;
     if (!name || typeof name !== 'string' || !name.trim()) {
       return res.status(400).json({ error: 'Venue name is required' });
     }
+    if (!VENUE_VERIFICATION_STATUSES.includes(verification_status)) {
+      return res.status(400).json({ error: 'Invalid venue verification status' });
+    }
 
     const { rows } = await pool.query(
-      'INSERT INTO venues (name, address, phone) VALUES ($1, $2, $3) RETURNING *',
-      [name.trim(), address, phone]
+      `INSERT INTO venues (name, address, phone, tin_number, license_number, verification_status, verified_at)
+       VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 = 'verified' THEN NOW() ELSE NULL END) RETURNING *`,
+      [name.trim(), address, phone, tin_number, license_number, verification_status]
     );
     res.status(201).json(rows[0]);
   } catch (err) {
     res.status(500).json({ error: errorMessage(err) });
   }
 });
+
+const updateVenue = async (req, res) => {
+  try {
+    const fields = {
+      name: 'name',
+      address: 'address',
+      phone: 'phone',
+      tin_number: 'tin_number',
+      license_number: 'license_number',
+      verification_status: 'verification_status',
+    };
+    const updates = Object.entries(fields).filter(([field]) =>
+      Object.prototype.hasOwnProperty.call(req.body, field)
+    );
+    if (!updates.length) {
+      return res.status(400).json({ error: 'At least one venue field must be provided' });
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(req.body, 'name') &&
+      (typeof req.body.name !== 'string' || !req.body.name.trim())
+    ) {
+      return res.status(400).json({ error: 'Venue name is required' });
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(req.body, 'verification_status') &&
+      !VENUE_VERIFICATION_STATUSES.includes(req.body.verification_status)
+    ) {
+      return res.status(400).json({ error: 'Invalid venue verification status' });
+    }
+
+    const values = updates.map(([field]) =>
+      field === 'name' ? req.body[field].trim() : req.body[field]
+    );
+    values.push(req.params.id);
+    const assignments = updates.map(([field, column], index) => `${column} = $${index + 1}`);
+    if (req.body.verification_status === 'verified') {
+      assignments.push('verified_at = COALESCE(verified_at, NOW())');
+    }
+    const { rows } = await pool.query(
+      `UPDATE venues SET ${assignments.join(', ')} WHERE id = $${values.length} RETURNING *`,
+      values
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Venue not found' });
+    res.json(rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: errorMessage(err) });
+  }
+};
+
+app.patch('/api/venues/:id', updateVenue);
+app.put('/api/venues/:id', updateVenue);
 
 // Menu items (Customer & Restaurant Admin)
 app.get('/api/menu', async (req, res) => {
@@ -89,10 +153,15 @@ app.post('/api/menu', async (req, res) => {
       prep_mins = 15,
       available = true,
     } = req.body;
+    const rawImageUrl = req.body.image_url;
+    if (rawImageUrl !== undefined && rawImageUrl !== null && typeof rawImageUrl !== 'string') {
+      return res.status(400).json({ error: 'Menu item image_url must be a string or null' });
+    }
+    const image_url = typeof rawImageUrl === 'string' ? rawImageUrl.trim() || null : null;
     const { rows } = await pool.query(
-      `INSERT INTO menu_items (venue_id, name, name_am, category, station, price_etb, prep_mins, available)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-      [venue_id, name, name_am, category, station, price_etb, prep_mins, available]
+      `INSERT INTO menu_items (venue_id, name, name_am, category, station, price_etb, prep_mins, available, image_url)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+      [venue_id, name, name_am, category, station, price_etb, prep_mins, available, image_url]
     );
     res.status(201).json(rows[0]);
   } catch (err) {
@@ -100,7 +169,7 @@ app.post('/api/menu', async (req, res) => {
   }
 });
 
-app.patch('/api/menu/:id', async (req, res) => {
+const updateMenuItem = async (req, res) => {
   try {
     const fields = {
       venue_id: 'venue_id',
@@ -111,6 +180,7 @@ app.patch('/api/menu/:id', async (req, res) => {
       price_etb: 'price_etb',
       prep_mins: 'prep_mins',
       available: 'available',
+      image_url: 'image_url',
     };
     const updates = Object.entries(fields).filter(([field]) =>
       Object.prototype.hasOwnProperty.call(req.body, field)
@@ -118,8 +188,18 @@ app.patch('/api/menu/:id', async (req, res) => {
     if (!updates.length) {
       return res.status(400).json({ error: 'At least one menu field must be provided' });
     }
+    if (
+      Object.prototype.hasOwnProperty.call(req.body, 'image_url') &&
+      req.body.image_url !== null &&
+      typeof req.body.image_url !== 'string'
+    ) {
+      return res.status(400).json({ error: 'Menu item image_url must be a string or null' });
+    }
 
-    const values = updates.map(([field]) => req.body[field]);
+    const values = updates.map(([field]) => {
+      if (field !== 'image_url') return req.body[field];
+      return typeof req.body.image_url === 'string' ? req.body.image_url.trim() || null : null;
+    });
     values.push(req.params.id);
     const assignments = updates.map(([field, column], index) => `${column} = $${index + 1}`);
     const { rows } = await pool.query(
@@ -131,7 +211,10 @@ app.patch('/api/menu/:id', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: errorMessage(err) });
   }
-});
+};
+
+app.patch('/api/menu/:id', updateMenuItem);
+app.put('/api/menu/:id', updateMenuItem);
 
 app.delete('/api/menu/:id', async (req, res) => {
   try {

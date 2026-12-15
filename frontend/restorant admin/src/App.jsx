@@ -129,6 +129,7 @@ function App() {
       price_etb: Number(form.price),
       prep_mins: Number(form.prepMins),
       available: form.available,
+      image_url: form.imageUrl.trim() || null,
     }
     try {
       const saved = item?.id && /^\d+$/.test(String(item.id))
@@ -630,8 +631,11 @@ function OrderEditForm({ order, close, tr, updateOrder }) {
   </form></ModalFrame>
 }
 function MenuForm({ item, venueId, close, tr, onSave }) {
-  const [form, setForm] = useState(item || { nameEn: '', nameAm: '', category: '', price: '', station: KDS_STATIONS[0], prepMins: 15, available: true })
+  const [form, setForm] = useState(item
+    ? { ...item, imageUrl: item.imageUrl || '' }
+    : { nameEn: '', nameAm: '', category: '', price: '', station: KDS_STATIONS[0], prepMins: 15, available: true, imageUrl: '' })
   const [saving, setSaving] = useState(false)
+  const [previewFailed, setPreviewFailed] = useState(false)
   const change = (key, value) => setForm((current) => ({ ...current, [key]: value }))
   const submit = async (event) => {
     event.preventDefault()
@@ -642,7 +646,7 @@ function MenuForm({ item, venueId, close, tr, onSave }) {
       setSaving(false)
     }
   }
-  return <ModalFrame close={close} title={item ? `${tr('edit')} menu item` : tr('addItem')}><form className="modal-form" onSubmit={submit}><div className="field-row"><label>{tr('nameEn')}<input required value={form.nameEn} onChange={(event) => change('nameEn', event.target.value)} /></label><label>{tr('nameAm')}<input required value={form.nameAm} onChange={(event) => change('nameAm', event.target.value)} /></label></div><div className="field-row"><label>{tr('category')}<input required value={form.category} onChange={(event) => change('category', event.target.value)} /></label><label>{tr('price')}<input type="number" min="0" required value={form.price} onChange={(event) => change('price', event.target.value)} /></label></div><label>{tr('station')}<select value={form.station} onChange={(event) => change('station', event.target.value)}>{KDS_STATIONS.map((station) => <option key={station}>{station}</option>)}</select></label><div className="field-row"><label>{tr('prepMins')}<input type="number" min="1" required value={form.prepMins} onChange={(event) => change('prepMins', event.target.value)} /></label><label>AVAILABILITY<select value={String(form.available)} onChange={(event) => change('available', event.target.value === 'true')}><option value="true">{tr('available')}</option><option value="false">{tr('unavailable')}</option></select></label></div><div className="modal-form-actions"><button type="button" className="button secondary" onClick={close}>{tr('cancel')}</button><button className="button primary" type="submit" disabled={saving}><Check size={15} />{tr('save')}</button></div></form></ModalFrame>
+  return <ModalFrame close={close} title={item ? `${tr('edit')} menu item` : tr('addItem')}><form className="modal-form" onSubmit={submit}><div className="field-row"><label>{tr('nameEn')}<input required value={form.nameEn} onChange={(event) => change('nameEn', event.target.value)} /></label><label>{tr('nameAm')}<input required value={form.nameAm} onChange={(event) => change('nameAm', event.target.value)} /></label></div><div className="field-row"><label>{tr('category')}<input required value={form.category} onChange={(event) => change('category', event.target.value)} /></label><label>{tr('price')}<input type="number" min="0" required value={form.price} onChange={(event) => change('price', event.target.value)} /></label></div><label>{tr('station')}<select value={form.station} onChange={(event) => change('station', event.target.value)}>{KDS_STATIONS.map((station) => <option key={station}>{station}</option>)}</select></label><div className="field-row"><label>{tr('prepMins')}<input type="number" min="1" required value={form.prepMins} onChange={(event) => change('prepMins', event.target.value)} /></label><label>AVAILABILITY<select value={String(form.available)} onChange={(event) => change('available', event.target.value === 'true')}><option value="true">{tr('available')}</option><option value="false">{tr('unavailable')}</option></select></label></div><label>IMAGE URL<input type="text" inputMode="url" value={form.imageUrl} placeholder="https://... or data:image/..." onChange={(event) => { change('imageUrl', event.target.value); setPreviewFailed(false) }} /></label>{form.imageUrl.trim() && <div className="menu-image-preview">{previewFailed ? <span>Image preview unavailable</span> : <img src={form.imageUrl.trim()} alt={`${form.nameEn || 'Menu item'} preview`} onError={() => setPreviewFailed(true)} />}</div>}<div className="modal-form-actions"><button type="button" className="button secondary" onClick={close}>{tr('cancel')}</button><button className="button primary" type="submit" disabled={saving}><Check size={15} />{tr('save')}</button></div></form></ModalFrame>
 }
 function StaffForm({ person, venueId, close, tr, onSave }) {
   const [form, setForm] = useState(person || { name: '', role: 'Kitchen staff', station: KDS_STATIONS[0], shift: 'Morning', active: true })

@@ -135,7 +135,7 @@
 .status-badge { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border-radius: 20px; color: #047857; background: #ecfdf5; font-size: 8px; font-weight: 700; }
 .status-badge i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .status-trial, .status-pending, .status-waiting-for-restaurant { color: #b45309; background: #fffbeb; }
-.status-suspended, .status-overdue, .status-closed { color: #b91c1c; background: #fff1f2; }
+.status-suspended, .status-overdue, .status-closed, .status-rejected { color: #b91c1c; background: #fff1f2; }
 .status-in-progress { color: #6d28d9; background: #f5f3ff; }
 .status-resolved { color: #047857; background: #ecfdf5; }
 .table-pagination { display: flex; align-items: center; justify-content: space-between; min-height: 51px; padding: 0 17px; color: #8b99aa; font-size: 9px; }
@@ -421,7 +421,7 @@
 .venue-profile-banner > span:nth-child(2) > b, .venue-profile-banner > span:nth-child(2) > small { display: block; }
 .venue-profile-banner > span:nth-child(2) > b { color: #2d3e55; font-size: 12px; }
 .venue-profile-banner > span:nth-child(2) > small { margin-top: 4px; color: #8b99aa; font-size: 8px; }
-.venue-profile-banner > span:nth-child(2) > div { display: flex; align-items: center; gap: 7px; margin-top: 6px; }
+.venue-profile-banner > span:nth-child(2) > div { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 6px; }
 .venue-profile-banner > .button { margin-left: auto; }
 .venue-detail-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 16px 0; border-bottom: 1px solid #edf1f5; }
 .venue-detail-stats > div { display: flex; flex-direction: column; gap: 5px; }
@@ -433,6 +433,14 @@
 .venue-info-grid > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .venue-info-grid b { overflow: hidden; color: #3c4d63; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .venue-info-grid span { overflow: hidden; color: #8997a9; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.venue-legal-details { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 14px 0; border-bottom: 1px solid #edf1f5; }
+.venue-legal-details > div { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 5px; }
+.venue-legal-details small { color: #96a3b3; font-size: 8px; }
+.venue-legal-details b { overflow-wrap: anywhere; color: #3c4d63; font-size: 9px; }
+.verification-table-detail { display: block; max-width: 150px; margin-top: 3px; color: #8997a9; font-size: 7px; line-height: 1.3; white-space: normal; }
+.verification-confirm { grid-column: 1 / -1; flex-direction: row !important; align-items: center; font-weight: 500 !important; line-height: 1.5; }
+.verification-confirm input { width: 13px !important; min-height: 13px !important; padding: 0 !important; flex: 0 0 auto; accent-color: #2563eb; }
+.verification-form-error { grid-column: 1 / -1; margin: 0; }
 .modal-subheading { display: flex; justify-content: space-between; margin: 15px 0 7px; color: #3c4d63; font-size: 9px; }
 .modal-subheading span { color: #94a3b8; font-size: 8px; }
 .payment-history-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 15px; min-height: 43px; border-bottom: 1px solid #f1f4f7; }

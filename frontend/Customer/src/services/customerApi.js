@@ -124,6 +124,7 @@ export function getVenueMenu(venueId, apiItems = null) {
       allergies: fallback?.allergies || [],
       station: String(item.station || fallback?.station || 'HOT_LINE').toUpperCase().replace(/[\s-]+/g, '_'),
       image: fallback?.image || menu[0].image,
+      image_url: typeof item.image_url === 'string' ? item.image_url.trim() : '',
       outOfStock: item.available === false || item.available === 'false',
     };
   });

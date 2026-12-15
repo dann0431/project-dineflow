@@ -139,6 +139,10 @@ export function createVenue(form) {
     owner: form.ownerName, ownerEmail: form.ownerEmail, ownerPhone: form.ownerPhone, adminName: form.adminName, adminEmail: form.adminEmail, phone: form.phone, contactEmail: form.contactEmail,
     description: form.description, country: form.country, city: form.city, location: form.location, plan: form.plan, fee: plan ? (form.billingCycle === 'Annual' ? plan.annual : plan.monthly) : 0,
     billingCycle: form.billingCycle, status: form.paymentStatus === 'Paid' ? 'Active' : 'Trial',
+    tin_number: form.tin_number || '',
+    license_number: form.license_number || '',
+    verification_status: form.verification_status || 'pending',
+    verified_at: form.verified_at || (form.verification_status === 'verified' ? new Date().toISOString() : null),
     registered: new Date().toISOString().slice(0, 10), nextPayment: form.expirationDate, users: 1, orders: 0, orderValue: 0, staffActivity: 0, adminLogins: 0, demo: false
   };
   data.venues.unshift(venue);
@@ -166,7 +170,11 @@ export function updateVenue(id, changes) {
     const duplicate = data.venues.some((item) => item.id !== id && [item.adminEmail, item.ownerEmail].some((email) => email.toLowerCase() === updatedEmail));
     if (duplicate) throw new Error('That admin email is already used by another venue.');
   }
+  const previousVerifiedAt = venue.verified_at;
   Object.assign(venue, changes);
+  if (changes.verification_status === 'verified') {
+    venue.verified_at = changes.verified_at || previousVerifiedAt || new Date().toISOString();
+  }
   const adminUser = data.adminUsers.find((item) => item.venueId === id);
   if (adminUser) Object.assign(adminUser, { name: venue.adminName, email: venue.adminEmail });
   if (changes.plan || changes.billingCycle) {

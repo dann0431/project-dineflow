@@ -49,6 +49,7 @@ export function mapApiMenuItem(item, venueId = apiVenueKey(item.venue_id)) {
     station: item.station || KDS_STATIONS[0],
     prepMins: Number(item.prep_mins || 15),
     available: item.available !== false,
+    imageUrl: typeof item.image_url === 'string' ? item.image_url : '',
   }
 }
 
@@ -312,7 +313,7 @@ export const adminApiContract = {
   orderStatuses: ['SENT_TO_KITCHEN', 'PREPARING', 'READY', 'COMPLETED', 'CANCELLED'],
   orderFields: ['id', 'venueId', 'customer', 'type', 'location', 'zone', 'source', 'status', 'payment', 'total', 'items', 'orderDate', 'createdAt', 'updatedAt', 'kitchenAlert'],
   feedbackFields: ['id', 'venueId', 'name', 'contact', 'message', 'createdAt'],
-  menuFields: ['id', 'venueId', 'nameEn', 'nameAm', 'category', 'price', 'station', 'prepMins', 'available'],
+  menuFields: ['id', 'venueId', 'nameEn', 'nameAm', 'category', 'price', 'station', 'prepMins', 'available', 'imageUrl'],
   staffFields: ['id', 'venueId', 'name', 'role', 'station', 'shift', 'active'],
   spaceFields: ['id', 'venueId', 'label', 'zone', 'type', 'occupied'],
 }

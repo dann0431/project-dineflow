@@ -12,6 +12,30 @@ async function get(path) {
   return response.json();
 }
 
+async function write(path, method, body) {
+  const response = await fetch(`${API_BASE_URL.replace(/\/$/, '')}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const payload = await response.json();
+    const message = typeof payload.error === 'string' && payload.error.trim()
+      ? payload.error
+      : `DineFlow API request failed (${response.status}).`;
+    throw new Error(message);
+  }
+  return response.json();
+}
+
+export function createPlatformVenue(payload) {
+  return write('/api/venues', 'POST', payload);
+}
+
+export function updatePlatformVenue(id, payload) {
+  return write(`/api/venues/${encodeURIComponent(id)}`, 'PATCH', payload);
+}
+
 export async function getPlatformData() {
   const results = await Promise.allSettled([
     get('/api/venues'),
