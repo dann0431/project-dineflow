@@ -22,6 +22,14 @@ function errorMessage(err) {
   return 'An unexpected database error occurred';
 }
 
+app.get('/', (req, res) => {
+  res.status(200).json({
+    ok: true,
+    service: 'DineFlow Backend API',
+    health: '/api/health',
+  });
+});
+
 // Health & Neon connection check
 app.get('/api/health', async (req, res) => {
   try {
