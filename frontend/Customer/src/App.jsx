@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ArrowRight, Bell, Check, CheckCircle2, ChefHat, ChevronDown,
   CircleHelp, Clock3, CreditCard, Facebook, Globe2, Heart, House, Instagram, MapPin, Menu as MenuIcon,
@@ -52,7 +52,6 @@ function App() {
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(true);
   const [authSubmitting, setAuthSubmitting] = useState(false);
-  const [authPasswordStep, setAuthPasswordStep] = useState(false);
   const [pendingAuthAction, setPendingAuthAction] = useState(null);
   const [language, setLanguage] = useState(getInitialLanguage);
   const [venueId, setVenueId] = useState(() => {
@@ -230,21 +229,32 @@ function App() {
   function openAuth() {
     setAuthMode('login');
     setAuthError('');
-    setAuthPasswordStep(false);
     setAuthPassword('');
     setDrawerOpen(false);
   }
 
   async function submitAuth(event) {
     event.preventDefault();
-    if (authMode === 'login' && !authPasswordStep) {
-      setAuthPasswordStep(true);
+    if (authPassword.trim().length < 4) {
+      setAuthError('ፓስወርድ ከ4 ቁምፊ በታች አይቻልም');
       return;
     }
     setAuthError('');
     setAuthSubmitting(true);
     try {
       const identifier = authEmail.trim();
+      if (!identifier) {
+        setAuthError('Email or phone number is required.');
+        return;
+      }
+      if (authMode === 'register' && !authName.trim()) {
+        setAuthError('Name is required.');
+        return;
+      }
+      if (authMode === 'register' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier)) {
+        setAuthError('Enter a valid email address to register.');
+        return;
+      }
       if (authMode === 'login' && !identifier.includes('@')) {
         throw new Error('Phone-number login is not available yet. Use the email address linked to your account.');
       }
@@ -268,7 +278,6 @@ function App() {
       setPaymentEmail(profile.email);
       setAuthSession(session);
       setAuthPassword('');
-      setAuthPasswordStep(false);
       setModal((current) => current === 'auth' ? '' : current);
       const pendingAction = pendingAuthAction;
       setPendingAuthAction(null);
@@ -294,7 +303,6 @@ function App() {
     setAuthMode('login');
     setAuthError('');
     setAuthPassword('');
-    setAuthPasswordStep(false);
     setModal('');
   }
 
@@ -487,8 +495,6 @@ function App() {
         setIdentifier={setAuthEmail}
         password={authPassword}
         setPassword={setAuthPassword}
-        passwordStep={authPasswordStep}
-        setPasswordStep={setAuthPasswordStep}
         error={authError}
         loading={authLoading}
         submitting={authSubmitting}
@@ -497,7 +503,6 @@ function App() {
           setAuthMode(mode);
           setAuthError('');
           setAuthPassword('');
-          setAuthPasswordStep(mode === 'register');
         }}
       />
     );
@@ -652,14 +657,8 @@ function App() {
 
 function AuthGate({
   mode, name, setName, phone, setPhone, identifier, setIdentifier, password, setPassword,
-  passwordStep, setPasswordStep, error, loading, submitting, onSubmit, onModeChange,
+  error, loading, submitting, onSubmit, onModeChange,
 }) {
-  const passwordInput = useRef(null);
-
-  useEffect(() => {
-    if (mode === 'login' && passwordStep) passwordInput.current?.focus();
-  }, [mode, passwordStep]);
-
   return (
     <main className="modal-backdrop" style={{ zIndex: 200, background: 'rgba(6,18,40,.98)', backdropFilter: 'none' }}>
       <section className="modal-card" aria-labelledby="auth-gate-title">
@@ -669,25 +668,16 @@ function AuthGate({
           {mode === 'login' ? 'Enter your email or phone number to start' : 'Create an account with your name, email, and password'}
         </p>
         {loading ? <p className="modal-subtitle" role="status">Checking your account…</p> : (
-          <form className="profile-fields" onSubmit={onSubmit}>
+          <form className="profile-fields" noValidate onSubmit={onSubmit}>
             {mode === 'register' && (
               <>
                 <label>Name<input autoComplete="name" required value={name} onChange={(event) => setName(event.target.value)} /></label>
                 <label>Email address<input type="email" autoComplete="email" required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>
                 <label>Phone (optional)<input type="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
-                <label>Password<input ref={passwordInput} type="password" autoComplete="new-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
               </>
             )}
-            {mode === 'login' && (
-              <>
-                <label>Email or phone number<input autoComplete="username" autoFocus={!passwordStep} required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>
-                {!passwordStep ? (
-                  <button className="outline-button full-button" type="button" onClick={() => setPasswordStep(true)}>Password</button>
-                ) : (
-                  <label>Password<input ref={passwordInput} type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-                )}
-              </>
-            )}
+            {mode === 'login' && <label>Email or phone number<input autoComplete="username" autoFocus required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>}
+            <label>Password<input type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
             {error && <p className="form-error" role="alert">{error}</p>}
             <button className="primary-button full-button" type="submit" disabled={submitting}>
               {submitting ? 'Please wait…' : mode === 'login' ? 'Log in' : 'Sign up'}
