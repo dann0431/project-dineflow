@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowRight, Bell, Check, CheckCircle2, ChefHat, ChevronDown,
   CircleHelp, Clock3, CreditCard, Facebook, Globe2, Heart, House, Instagram, MapPin, Menu as MenuIcon,
@@ -50,8 +50,9 @@ function App() {
   const [authEmail, setAuthEmail] = useState(() => data.profile.email || '');
   const [authPassword, setAuthPassword] = useState('');
   const [authError, setAuthError] = useState('');
-  const [authLoading, setAuthLoading] = useState(false);
-  const [authRequired, setAuthRequired] = useState(false);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authPasswordStep, setAuthPasswordStep] = useState(false);
   const [pendingAuthAction, setPendingAuthAction] = useState(null);
   const [language, setLanguage] = useState(getInitialLanguage);
   const [venueId, setVenueId] = useState(() => {
@@ -121,6 +122,11 @@ function App() {
     document.documentElement.lang = language === 'am' ? 'am' : 'en';
     document.documentElement.classList.toggle('amharic-mode', language === 'am');
   }, [language]);
+
+  useEffect(() => {
+    setAuthSession(getAuthSession());
+    setAuthLoading(false);
+  }, []);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -209,8 +215,6 @@ function App() {
     setPendingAuthAction(action);
     setAuthMode('login');
     setAuthError('Please log in to continue.');
-    setAuthRequired(true);
-    setModal('auth');
     return false;
   }
 
@@ -226,19 +230,31 @@ function App() {
   function openAuth() {
     setAuthMode('login');
     setAuthError('');
-    setAuthRequired(false);
+    setAuthPasswordStep(false);
+    setAuthPassword('');
     setDrawerOpen(false);
-    setModal('auth');
   }
 
   async function submitAuth(event) {
     event.preventDefault();
+    if (authMode === 'login' && !authPasswordStep) {
+      setAuthPasswordStep(true);
+      return;
+    }
     setAuthError('');
-    setAuthLoading(true);
+    setAuthSubmitting(true);
     try {
-      const payload = { email: authEmail.trim(), password: authPassword };
+      const identifier = authEmail.trim();
+      if (authMode === 'login' && !identifier.includes('@')) {
+        throw new Error('Phone-number login is not available yet. Use the email address linked to your account.');
+      }
+      const payload = { email: identifier, password: authPassword };
       const response = authMode === 'register'
-        ? await restApi.registerCustomer({ ...payload, name: authName.trim(), phone: authPhone.trim() || null })
+        ? await restApi.registerCustomer({
+          ...payload,
+          name: authName.trim(),
+          phone: authPhone.trim() || null,
+        })
         : await restApi.loginCustomer(payload);
       const session = saveAuthSession(response);
       const profile = {
@@ -252,8 +268,8 @@ function App() {
       setPaymentEmail(profile.email);
       setAuthSession(session);
       setAuthPassword('');
-      setAuthRequired(false);
-      setModal('');
+      setAuthPasswordStep(false);
+      setModal((current) => current === 'auth' ? '' : current);
       const pendingAction = pendingAuthAction;
       setPendingAuthAction(null);
       if (pendingAction?.type === 'checkout') startCheckout(true);
@@ -264,7 +280,7 @@ function App() {
         ? 'Unable to connect to DineFlow. Check your internet connection and try again.'
         : error.message || 'Login failed. Please try again.');
     } finally {
-      setAuthLoading(false);
+      setAuthSubmitting(false);
     }
   }
 
@@ -276,9 +292,10 @@ function App() {
     saveProfile(guestProfile);
     setProfileDraft(guestProfile);
     setAuthMode('login');
-    setAuthError('You have been logged out. Log in to continue.');
-    setAuthRequired(true);
-    setModal('auth');
+    setAuthError('');
+    setAuthPassword('');
+    setAuthPasswordStep(false);
+    setModal('');
   }
 
   async function submitPayment() {
@@ -458,6 +475,34 @@ function App() {
     }
   }
 
+  if (authLoading || !authSession?.token) {
+    return (
+      <AuthGate
+        mode={authMode}
+        name={authName}
+        setName={setAuthName}
+        phone={authPhone}
+        setPhone={setAuthPhone}
+        identifier={authEmail}
+        setIdentifier={setAuthEmail}
+        password={authPassword}
+        setPassword={setAuthPassword}
+        passwordStep={authPasswordStep}
+        setPasswordStep={setAuthPasswordStep}
+        error={authError}
+        loading={authLoading}
+        submitting={authSubmitting}
+        onSubmit={submitAuth}
+        onModeChange={(mode) => {
+          setAuthMode(mode);
+          setAuthError('');
+          setAuthPassword('');
+          setAuthPasswordStep(mode === 'register');
+        }}
+      />
+    );
+  }
+
   const nav = (
     <>
       <div className="sidebar-profile">
@@ -595,26 +640,6 @@ function App() {
 
       {modal === 'qr-entry' && <Modal title={t('qrEntry')} onClose={() => setModal('')}><p className="modal-subtitle">{t('scanHelp')}</p><div className="qr-frame"><div className="qr-corners"><QrCode size={64} /></div><span>QR ENTRY</span></div><div className="qr-entry-actions"><button className="primary-button" onClick={continueFromQr}>{t('continueWebsite')} <ArrowRight size={16} /></button><button className="outline-button" onClick={requestAppDownload}>{t('downloadApp')} <Smartphone size={16} /></button></div>{qrAppStatus && <p className="qr-app-feedback" role="status">{qrAppStatus}</p>}</Modal>}
 
-      {modal === 'auth' && <Modal title={authMode === 'login' ? 'Log in to DineFlow' : 'Create your account'} onClose={() => { if (!authRequired) setModal(''); }}>
-        <p className="modal-subtitle">{authMode === 'login' ? 'Log in to place orders and share feedback.' : 'Create a customer account to place orders and share feedback.'}</p>
-        <div className="orders-tabs" role="tablist" aria-label="Account options">
-          <button type="button" className={authMode === 'login' ? 'tab-active' : ''} onClick={() => { setAuthMode('login'); setAuthError(''); }}>Log in</button>
-          <button type="button" className={authMode === 'register' ? 'tab-active' : ''} onClick={() => { setAuthMode('register'); setAuthError(''); }}>Sign up</button>
-        </div>
-        <form className="profile-fields" onSubmit={submitAuth}>
-          {authMode === 'register' && <>
-            <label>Name<input autoComplete="name" value={authName} onChange={(event) => setAuthName(event.target.value)} /></label>
-            <label>Phone (optional)<input type="tel" autoComplete="tel" value={authPhone} onChange={(event) => setAuthPhone(event.target.value)} /></label>
-          </>}
-          <label>Email address<input type="email" autoComplete="email" required value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} /></label>
-          <label>Password<input type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} required value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} /></label>
-          {authError && <p className="form-error" role="alert">{authError}</p>}
-          <button className="primary-button full-button" type="submit" disabled={authLoading}>
-            {authLoading ? 'Please wait…' : authMode === 'login' ? 'Log in' : 'Create account'}
-          </button>
-        </form>
-      </Modal>}
-
       {modal === 'checkout' && <Modal title={t('checkout')} onClose={() => { if (paymentState !== 'processing') setModal(''); }} wide><CheckoutModal venue={currentVenue} cart={paymentState === 'success' && checkoutOrder ? checkoutOrder.items : cartForVenue} totals={paymentState === 'success' && checkoutOrder ? checkoutOrder : totals} location={location} setLocation={setLocation} paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod} paymentPhone={paymentPhone} setPaymentPhone={setPaymentPhone} paymentEmail={paymentEmail} setPaymentEmail={setPaymentEmail} error={formError} paymentState={paymentState} onSubmit={submitPayment} onComplete={completeCheckout} t={t} language={language} /></Modal>}
 
       {modal === 'edit' && editingOrder && <Modal title={t('modify')} onClose={() => setModal('')} wide><div className="edit-order-content"><p className="modal-subtitle">{t('alertModify')}</p><div className="edit-order-grid">{getVenueMenu(editingOrder.venueId).map((item) => { const line = editItems.find((entry) => entry.id === item.id); return <div className="edit-row" key={item.id}><div><strong>{language === 'am' ? item.nameAm : item.name}</strong><span>{formatMoney(item.price, language)}</span></div><div className="quantity-control"><button onClick={() => updateQuantity(item, -1, true)} aria-label={`Remove ${item.name}`}><Minus size={14} /></button><span>{line?.quantity || 0}</span><button disabled={item.outOfStock} onClick={() => updateQuantity(item, 1, true)} aria-label={`Add ${item.name}`}><Plus size={14} /></button></div></div>; })}</div><div className="edit-notes">{editItems.map((line) => <label key={line.id}>{language === 'am' ? line.nameAm : line.name}<input value={line.note || ''} onChange={(event) => setEditItems((items) => items.map((item) => item.id === line.id ? { ...item, note: event.target.value } : item))} placeholder={t('notes')} /></label>)}</div>{formError && <p className="form-error">{formError}</p>}<button className="primary-button full-button" disabled={!editItems.length} onClick={saveEdit}>{t('modify')} <ArrowRight size={17} /></button></div></Modal>}
@@ -622,6 +647,66 @@ function App() {
       {modal === 'cancel-order' && editingOrder && <Modal title={t('cancelOrder')} onClose={() => setModal('')}><div className="cancel-confirm"><span className="cancel-icon"><Bell size={24} /></span><p>{editingOrder.status === 'SENT_TO_KITCHEN' ? 'Cancel this order before preparation begins?' : t('editLocked')}</p><p className="muted-copy">{editingOrder.paymentStatus === 'PAID' ? 'A refund will be initiated for eligible payments.' : 'No payment has been collected for this order.'}</p>{formError && <p className="form-error">{formError}</p>}<div className="modal-actions"><button className="outline-button" onClick={() => setModal('')}>{t('close')}</button><button className="danger-button" disabled={editingOrder.status !== 'SENT_TO_KITCHEN'} onClick={() => doCancelOrder(editingOrder)}>{t('cancelOrder')}</button></div></div></Modal>}
       {toast && <div className="toast-message" role="status"><CheckCircle2 size={17} />{toast}<button onClick={() => setToast('')} aria-label={t('close')}><X size={15} /></button></div>}
     </div>
+  );
+}
+
+function AuthGate({
+  mode, name, setName, phone, setPhone, identifier, setIdentifier, password, setPassword,
+  passwordStep, setPasswordStep, error, loading, submitting, onSubmit, onModeChange,
+}) {
+  const passwordInput = useRef(null);
+
+  useEffect(() => {
+    if (mode === 'login' && passwordStep) passwordInput.current?.focus();
+  }, [mode, passwordStep]);
+
+  return (
+    <main className="modal-backdrop" style={{ zIndex: 200, background: 'rgba(6,18,40,.98)', backdropFilter: 'none' }}>
+      <section className="modal-card" aria-labelledby="auth-gate-title">
+        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 24 }}><Brand /></div>
+        <div className="modal-heading"><h2 id="auth-gate-title">{mode === 'login' ? 'Log in to DineFlow' : 'Create your DineFlow account'}</h2></div>
+        <p className="modal-subtitle">
+          {mode === 'login' ? 'Enter your email or phone number to start' : 'Create an account with your name, email, and password'}
+        </p>
+        {loading ? <p className="modal-subtitle" role="status">Checking your account…</p> : (
+          <form className="profile-fields" onSubmit={onSubmit}>
+            {mode === 'register' && (
+              <>
+                <label>Name<input autoComplete="name" required value={name} onChange={(event) => setName(event.target.value)} /></label>
+                <label>Email address<input type="email" autoComplete="email" required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>
+                <label>Phone (optional)<input type="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
+                <label>Password<input ref={passwordInput} type="password" autoComplete="new-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+              </>
+            )}
+            {mode === 'login' && (
+              <>
+                <label>Email or phone number<input autoComplete="username" autoFocus={!passwordStep} required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>
+                {!passwordStep ? (
+                  <button className="outline-button full-button" type="button" onClick={() => setPasswordStep(true)}>Password</button>
+                ) : (
+                  <label>Password<input ref={passwordInput} type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+                )}
+              </>
+            )}
+            {error && <p className="form-error" role="alert">{error}</p>}
+            <button className="primary-button full-button" type="submit" disabled={submitting}>
+              {submitting ? 'Please wait…' : mode === 'login' ? 'Log in' : 'Sign up'}
+            </button>
+          </form>
+        )}
+        <p className="modal-subtitle" style={{ textAlign: 'center', marginTop: 18, marginBottom: 0 }}>
+          {mode === 'login' ? 'New to DineFlow?' : 'Already have an account?'}
+          <button
+            type="button"
+            className="note-link"
+            style={{ marginLeft: 5, color: 'var(--orange)', fontWeight: 700 }}
+            onClick={() => onModeChange(mode === 'login' ? 'register' : 'login')}
+          >
+            {mode === 'login' ? 'Sign up' : 'Log in'}
+          </button>
+        </p>
+      </section>
+    </main>
   );
 }
 
