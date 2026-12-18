@@ -2,12 +2,14 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const pool = require('./config/db');
+const ensureSchema = require('./config/ensureSchema');
 const authRoutes = require('./routes/auth');
 const orderRoutes = require('./routes/orders');
 const menuRoutes = require('./routes/menu');
 const kdsRoutes = require('./routes/kds');
 const adminRoutes = require('./routes/admin');
 const superAdminRoutes = require('./routes/superAdmin');
+const { requireAuth, requireRole } = require('./middleware/auth');
 const { notFound, errorHandler } = require('./middleware/error');
 
 const app = express();
@@ -254,29 +256,8 @@ app.delete('/api/menu/:id', async (req, res) => {
   }
 });
 
-// Orders (Customer creates -> Restaurant Admin verifies payment -> KDS updates kitchen status)
-app.get('/api/orders', async (req, res) => {
-  try {
-    const { rows } = await pool.query('SELECT * FROM orders ORDER BY id DESC');
-    res.json(rows);
-  } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
-  }
-});
-
-app.post('/api/orders', async (req, res) => {
-  try {
-    const { venue_id = 1, table_number, items, total_etb } = req.body;
-    const { rows } = await pool.query(
-      `INSERT INTO orders (venue_id, table_number, items, total_etb, payment_status, kitchen_status)
-       VALUES ($1, $2, $3::jsonb, $4, 'pending', 'waiting_payment') RETURNING *`,
-      [venue_id, table_number, JSON.stringify(items || []), total_etb]
-    );
-    res.status(201).json(rows[0]);
-  } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
-  }
-});
+// Keep the modular order handlers ahead of the legacy status endpoints.
+app.use('/api/orders', orderRoutes);
 
 app.patch('/api/orders/:id/verify-payment', async (req, res) => {
   try {
@@ -355,13 +336,16 @@ app.get('/api/feedback', async (req, res) => {
   }
 });
 
-app.post('/api/feedback', async (req, res) => {
+app.post('/api/feedback', requireAuth, requireRole('CUSTOMER'), async (req, res) => {
   try {
     const { venue_id = 1, customer_name, contact_info, message } = req.body;
+    if (typeof message !== 'string' || !message.trim()) {
+      return res.status(400).json({ error: 'Feedback message is required' });
+    }
     const { rows } = await pool.query(
-      `INSERT INTO feedback (venue_id, customer_name, contact_info, message)
-       VALUES ($1, $2, $3, $4) RETURNING *`,
-      [venue_id, customer_name, contact_info, message]
+      `INSERT INTO feedback (venue_id, customer_id, customer_name, contact_info, message)
+       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+      [venue_id, req.user.userId, customer_name, contact_info, message.trim()]
     );
     res.status(201).json(rows[0]);
   } catch (err) {
@@ -371,7 +355,6 @@ app.post('/api/feedback', async (req, res) => {
 
 // Modular API routers
 app.use('/api/auth', authRoutes);
-app.use('/api/orders', orderRoutes);
 app.use('/api/menu', menuRoutes);
 app.use('/api/kds', kdsRoutes);
 app.use('/api/admin', adminRoutes);
@@ -382,8 +365,20 @@ app.use(notFound);
 app.use(errorHandler);
 
 if (require.main === module) {
-  app.listen(PORT, () => {
-    console.log(`DineFlow backend running on http://localhost:${PORT}`);
+  ensureSchema()
+    .then(() => {
+      app.listen(PORT, () => {
+        console.log(`DineFlow backend running on http://localhost:${PORT}`);
+      });
+    })
+    .catch(async (error) => {
+      console.error('Startup database schema initialization failed; server will not start:', error);
+      try {
+        await pool.end();
+      } catch (closeError) {
+        console.error('Could not close the database pool after startup failure:', closeError);
+      }
+      process.exitCode = 1;
   });
 }
 

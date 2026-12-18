@@ -255,10 +255,9 @@ function App() {
         setAuthError('Enter a valid email address to register.');
         return;
       }
-      if (authMode === 'login' && !identifier.includes('@')) {
-        throw new Error('Phone-number login is not available yet. Use the email address linked to your account.');
-      }
-      const payload = { email: identifier, password: authPassword };
+      const payload = authMode === 'login' && !identifier.includes('@')
+        ? { phone: identifier, password: authPassword }
+        : { email: identifier, password: authPassword };
       const response = authMode === 'register'
         ? await restApi.registerCustomer({
           ...payload,
@@ -327,7 +326,6 @@ function App() {
     const identity = getCustomerIdentity();
     const customer = { ...data.profile, ...identity, phone: paymentPhone || identity.phone, email: paymentEmail || identity.email };
     let remoteOrder;
-    let syncError = '';
     try {
       remoteOrder = await restApi.createCustomerOrder({
         venue_id: getApiVenueId(currentVenue.id),
@@ -346,7 +344,15 @@ function App() {
         total_etb: totals.total,
       });
     } catch (error) {
-      syncError = error.message;
+      setPaymentState('error');
+      setFormError(error.message || 'The order could not be saved to the server.');
+      return;
+    }
+
+    if (remoteOrder?.id == null) {
+      setPaymentState('error');
+      setFormError('The server did not confirm the order. Please try again.');
+      return;
     }
 
     try {
@@ -357,10 +363,10 @@ function App() {
         paymentMethod,
         paymentStatus: status,
         customer,
-        id: remoteOrder?.id == null ? undefined : String(remoteOrder.id),
+        id: String(remoteOrder.id),
       });
       setActiveOrderId(order.id);
-      setFormError(syncError ? `Saved on this device, but server sync failed: ${syncError}` : '');
+      setFormError('');
       setPaymentState('success');
     } catch (error) {
       setPaymentState('error');
