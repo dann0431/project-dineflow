@@ -16,7 +16,7 @@ exports.overview = async (req, res, next) => {
 exports.users = async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id,name,email,phone,role,restaurant_id,active,created_at
+      `SELECT id,name,email,phone,role,restaurant_id,venue_id,active,created_at
        FROM users ORDER BY id ASC`
     );
     res.json(rows);
@@ -26,6 +26,13 @@ exports.users = async (req, res, next) => {
 exports.restaurants = async (req, res, next) => {
   try {
     const { rows } = await pool.query('SELECT * FROM restaurants ORDER BY id ASC');
+    res.json(rows);
+  } catch (err) { next(err); }
+};
+
+exports.venues = async (req, res, next) => {
+  try {
+    const { rows } = await pool.query('SELECT * FROM venues ORDER BY id ASC');
     res.json(rows);
   } catch (err) { next(err); }
 };

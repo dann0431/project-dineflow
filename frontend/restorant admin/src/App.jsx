@@ -10,7 +10,7 @@ import {
 import {
   deleteMenuItem, getActiveVenueId, getSession, getSnapshot, login, logout,
   mapApiFeedback, mapApiMenuItem, mapApiOrder, replaceFeedbackForVenue, replaceMenuForVenue,
-  replaceOrdersForVenue, restaurantApi, saveMenuItem, saveStaff, saveVenueSettings,
+  replaceOrdersForVenue, replaceVenues, replaceShiftsForVenue, replaceTablesForVenue, restaurantApi, saveMenuItem, saveStaff, saveVenueSettings,
   setActiveVenue, toggleMenuItem, updateOrder, getApiVenueId, KDS_STATIONS, getVenueSpaces,
 } from './services/adminApi.js'
 import { t } from './i18n/translations.js'
@@ -50,14 +50,26 @@ function App() {
     let active = true
     const apiVenueId = getApiVenueId(activeVenueId)
     Promise.allSettled([
-      restaurantApi.getOrders(),
-      restaurantApi.getMenu(),
-      restaurantApi.getShifts(),
-      restaurantApi.getFeedback(),
+      restaurantApi.getVenues(),
+      restaurantApi.getOrders(apiVenueId),
+      restaurantApi.getMenu(apiVenueId),
+      restaurantApi.getShifts(apiVenueId),
+      restaurantApi.getFeedback(apiVenueId),
+      restaurantApi.getTables(apiVenueId),
     ]).then((results) => {
       if (!active) return
       const failures = []
-      const [ordersResult, menuResult, shiftsResult, feedbackResult] = results
+      const [venuesResult, ordersResult, menuResult, shiftsResult, feedbackResult, tablesResult] = results
+      if (venuesResult.status === 'fulfilled') {
+        const assignedVenueId = Number(session.user.venueId)
+        const availableVenues = Number.isInteger(assignedVenueId) && assignedVenueId > 0
+          ? venuesResult.value.filter((entry) => Number(entry.id) === assignedVenueId)
+          : []
+        replaceVenues(availableVenues)
+        const availableVenue = getActiveVenueId() || getSnapshot().venues[0]?.venueId
+        if (availableVenue && availableVenue !== activeVenueId) setActiveVenueId(availableVenue)
+        if (!availableVenues.length) failures.push('No venue is assigned to this admin account.')
+      } else failures.push(venuesResult.reason.message)
       if (ordersResult.status === 'fulfilled') {
         const venueOrders = ordersResult.value
           .filter((order) => Number(order.venue_id) === apiVenueId)
@@ -71,10 +83,8 @@ function App() {
         replaceMenuForVenue(activeVenueId, venueItems)
       } else failures.push(menuResult.reason.message)
       if (shiftsResult.status === 'fulfilled') {
-        setShifts((current) => [
-          ...current.filter((shift) => Number(shift.venue_id) !== apiVenueId),
-          ...shiftsResult.value.filter((shift) => Number(shift.venue_id) === apiVenueId),
-        ])
+        replaceShiftsForVenue(activeVenueId, shiftsResult.value.filter((shift) => Number(shift.venue_id) === apiVenueId))
+        setShifts(shiftsResult.value.filter((shift) => Number(shift.venue_id) === apiVenueId))
       } else failures.push(shiftsResult.reason.message)
       if (feedbackResult.status === 'fulfilled') {
         const venueFeedback = feedbackResult.value
@@ -82,18 +92,20 @@ function App() {
           .map(mapApiFeedback)
         replaceFeedbackForVenue(activeVenueId, venueFeedback)
       } else failures.push(feedbackResult.reason.message)
+      if (tablesResult.status === 'fulfilled') replaceTablesForVenue(activeVenueId, tablesResult.value)
+      else failures.push(tablesResult.reason.message)
       refresh()
       if (failures.length) notify(`Live data sync failed: ${failures[0]}`)
     })
     return () => { active = false }
   }, [session, activeVenueId])
 
-  const onLogin = (email, password) => {
+  const onLogin = async (email, password) => {
     try {
-      const loggedIn = login(email, password)
+      const loggedIn = await login(email, password)
       setSession(loggedIn); setActiveVenueId(loggedIn.venueId); refresh()
-    } catch {
-      notify(tr('loginError'))
+    } catch (error) {
+      notify(error.message || tr('loginError'))
     }
   }
   const changeVenue = (id) => {
@@ -104,10 +116,19 @@ function App() {
     } catch (error) { notify(error.message) }
   }
   const signOut = () => { logout(); setSession(null); setModal(null) }
-  const updateOneOrder = (orderId, changes, options = {}) => {
-    const emitKitchenAlert = options.emitKitchenAlert ?? (changes.status === 'CANCELLED' || ['items', 'total', 'location'].some((key) => Object.prototype.hasOwnProperty.call(changes, key)))
-    updateOrder(orderId, changes, { emitKitchenAlert }); refresh()
-    notify(changes.status === 'COMPLETED' ? tr('served') : tr('orderUpdated'))
+  const updateOneOrder = async (orderId, changes) => {
+    if (!changes.status) {
+      notify('Order edits are not supported by the live API.')
+      return
+    }
+    try {
+      const status = ({ SENT_TO_KITCHEN: 'queued', PREPARING: 'preparing', READY: 'ready', COMPLETED: 'completed', CANCELLED: 'cancelled' })[changes.status]
+      const updated = await restaurantApi.updateOrderStatus(orderId, status)
+      updateOrder(orderId, mapApiOrder(updated)); refresh()
+      notify(changes.status === 'COMPLETED' ? tr('served') : tr('orderUpdated'))
+    } catch (error) {
+      notify(`Order status was not updated: ${error.message}`)
+    }
   }
   const verifyPayment = async (order) => {
     try {
@@ -135,52 +156,37 @@ function App() {
       const saved = item?.id && /^\d+$/.test(String(item.id))
         ? await restaurantApi.updateMenuItem(item.id, payload)
         : await restaurantApi.createMenuItem(payload)
-      if (item?.id) deleteMenuItem(item.id)
       saveMenuItem(mapApiMenuItem(saved, venueId), venueId)
       refresh()
       notify(tr('saved'))
     } catch (error) {
-      saveMenuItem(form, venueId)
-      refresh()
-      notify(`Saved locally; menu sync failed: ${error.message}`)
+      notify(`Menu item was not saved: ${error.message}`)
+      return
     }
     close()
   }
   const toggleMenuEntry = async (item) => {
     const available = !item.available
-    if (!/^\d+$/.test(String(item.id))) {
-      toggleMenuItem(item.id)
-      refresh()
-      notify('Demo menu updated locally; it has no database record to sync.')
-      return
-    }
     try {
       await restaurantApi.updateMenuItem(item.id, { available })
       toggleMenuItem(item.id)
       refresh()
       notify(tr('saved'))
     } catch (error) {
-      toggleMenuItem(item.id)
-      refresh()
-      notify(`Updated locally; menu sync failed: ${error.message}`)
+      notify(`Availability was not updated: ${error.message}`)
     }
   }
   const removeMenuEntry = async (item) => {
     try {
-      if (!/^\d+$/.test(String(item.id))) throw new Error('This demo menu item has no database record.')
       await restaurantApi.deleteMenuItem(item.id)
       deleteMenuItem(item.id)
       refresh()
       notify(tr('saved'))
     } catch (error) {
-      deleteMenuItem(item.id)
-      refresh()
-      notify(`Removed locally; menu sync failed: ${error.message}`)
+      notify(`Menu item was not removed: ${error.message}`)
     }
   }
   const saveStaffMember = async (person, venueId) => {
-    saveStaff(person, venueId)
-    refresh()
     const shiftVenue = data.venues.find((entry) => entry.venueId === venueId) || venue
     const defaultTimes = { Morning: '06:00 – 14:00', 'Afternoon / Evening': '14:00 – 22:00', 'Night shift': '22:00 – 06:00' }
     const [start, end] = (shiftVenue.shiftTimes?.[person.shift] || defaultTimes[person.shift]).split('–').map((time) => time.trim())
@@ -194,18 +200,24 @@ function App() {
     const endTime = toDate(end)
     if (endTime <= startTime) endTime.setDate(endTime.getDate() + 1)
     try {
-      const savedShift = await restaurantApi.createShift({
+      const payload = {
         venue_id: getApiVenueId(venueId),
         staff_name: person.name,
         role: person.role,
+        station: person.station || null,
         start_time: startTime.toISOString(),
         end_time: endTime.toISOString(),
         status: person.active === false ? 'inactive' : 'active',
-      })
-      setShifts((current) => [...current, savedShift])
+      }
+      const savedShift = person.id
+        ? await restaurantApi.updateShift(person.id, payload)
+        : await restaurantApi.createShift(payload)
+      setShifts((current) => [...current.filter((entry) => String(entry.id) !== String(savedShift.id)), savedShift])
+      replaceShiftsForVenue(venueId, [...shifts.filter((entry) => Number(entry.venue_id) === getApiVenueId(venueId) && String(entry.id) !== String(savedShift.id)), savedShift])
+      refresh()
       notify(tr('saved'))
     } catch (error) {
-      notify(`Saved locally; shift sync failed: ${error.message}`)
+      notify(`Shift was not saved: ${error.message}`)
     }
   }
   const readyOrders = dashboardOrders.filter((order) => order.status === 'READY')
@@ -214,6 +226,7 @@ function App() {
   const alerts = data.items.filter((item) => item.venueId === activeVenueId && !item.available)
 
   if (!session) return <Login language={language} setLanguage={setLanguage} tr={tr} onLogin={onLogin} notice={notice} />
+  if (!venue) return <div className="login-screen"><div className="login-panel"><h2>Loading live venues…</h2>{notice && <p className="login-error">{notice}</p>}</div></div>
 
   const nav = [
     { id: 'dashboard', label: tr('dashboard'), icon: LayoutDashboard, section: 'WORKSPACE' },
@@ -270,7 +283,7 @@ function App() {
           {page === 'feedback' && <FeedbackPage tr={tr} language={language} feedback={data.feedback.filter((entry) => entry.venueId === activeVenueId)} search={search} setSearch={setSearch} />}
           {page === 'staff' && <StaffPage tr={tr} staff={data.staff.filter((person) => person.venueId === activeVenueId)} shifts={shifts.filter((shift) => Number(shift.venue_id) === getApiVenueId(activeVenueId))} venue={venue} venueId={activeVenueId} setModal={setModal} />}
           {page === 'reports' && <ReportsPage tr={tr} orders={orders} />}
-          {page === 'settings' && <SettingsPage key={venue.venueId} tr={tr} venue={venue} staff={data.staff.filter((person) => person.venueId === activeVenueId)} onSave={(settings) => { saveVenueSettings(venue.venueId, settings); refresh(); notify(tr('saved')) }} onStaffChange={(person) => { saveStaff(person, activeVenueId); refresh(); notify(tr('saved')) }} onManageRoster={() => setPage('staff')} />}
+          {page === 'settings' && <SettingsPage key={venue.venueId} tr={tr} venue={venue} staff={data.staff.filter((person) => person.venueId === activeVenueId)} onSave={async (settings) => { await saveVenueSettings(venue.venueId, settings); refresh(); notify(tr('saved')) }} onStaffChange={() => { throw new Error('Staff activation is not available through the live API.') }} onManageRoster={() => setPage('staff')} />}
         </main>
       </div>
       {modal && <Modal modal={modal} setModal={setModal} data={data} tr={tr} activeVenueId={activeVenueId} changeVenue={changeVenue} refresh={refresh} notify={notify} updateOrder={updateOneOrder} saveMenuEntry={saveMenuEntry} saveStaffMember={saveStaffMember} saveVenueSettings={saveVenueSettings} setPage={setPage} setFilter={setFilter} />}
@@ -304,7 +317,6 @@ function Login({ language, setLanguage, tr, onLogin, notice }) {
             <label>{tr('password')}<div className="password-field"><input type={showPassword ? 'text' : 'password'} placeholder="Enter your password" value={password} onChange={(event) => setPassword(event.target.value)} required /><button type="button" className="show-password" onClick={() => setShowPassword(!showPassword)}><Eye size={16} /></button></div></label>
             <button type="submit" className="button primary full-button">{tr('signIn')}<ArrowUpRight size={17} /></button>
           </form>
-          <button className="demo-fill" onClick={() => { setEmail('manager@dineflow.et'); setPassword('DineFlow2025!') }}><span className="demo-sparkle"><Sparkles size={15} /></span><span><strong>{tr('useDemo')}</strong><small>manager@dineflow.et · DineFlow2025!</small></span><ChevronRight size={16} /></button>
           <div className="actor-note"><span className="actor-dot" /> Secure workspace for Restaurant &amp; Hotel Admins</div>
           {notice && <div className="login-error">{notice}</div>}
         </div>
@@ -396,7 +408,7 @@ function OrdersPage({ tr, orders, filter, setFilter, search, setSearch, updateOr
     <section className="panel table-panel orders-panel">
       <div className="order-filter-row"><div className="filter-tabs">{orderFilters.map((entry) => <button key={entry} className={filter === entry ? 'active' : ''} onClick={() => setFilter(entry)}>{filterLabels[entry]}</button>)}</div><div className="search-box order-search"><Search size={16} /><input placeholder={tr('search')} value={search} onChange={(event) => setSearch(event.target.value)} /></div></div>
       <div className="responsive-table"><table><thead><tr><th>{tr('orderId').toUpperCase()}</th><th>{tr('customer').toUpperCase()}</th><th>{tr('orderType').toUpperCase()}</th><th>TABLE / ROOM</th><th>{tr('source').toUpperCase()}</th><th>{tr('total').toUpperCase()}</th><th>{tr('status').toUpperCase()}</th><th>{tr('actions').toUpperCase()}</th></tr></thead><tbody>
-        {filtered.map((order) => <tr key={order.id}><td><strong className="order-number">{order.id}</strong><small className="cell-sub">{order.createdAt} · {order.items.length} item{order.items.length !== 1 ? 's' : ''}</small></td><td><div className="customer-cell"><span className="customer-avatar">{order.customer.split(' ').map((part) => part[0]).slice(0, 2).join('')}</span>{order.customer}</div></td><td><span className={`type-tag type-${order.type.toLowerCase().replace(' ', '-')}`}>{tr(orderTypeKey(order.type))}</span></td><td><strong>{order.location}</strong><small className="cell-sub">{order.zone}</small></td><td>{order.source === 'QR Web' ? tr('qrWeb') : tr('mobileApp')}</td><td className="tabular"><strong>{money(order.total)}</strong></td><td><span className={`status-pill order-status ${statusClass(order.status)}`}><i />{tr(statusKey(order.status))}</span></td><td><div className="row-actions">{order.paymentStatus === 'pending' && <button title={tr('verifyPayment')} onClick={() => verifyPayment(order)}><CircleDollarSign size={16} /></button>}{order.status === 'READY' && <button className="mini-serve" title={tr('serve')} onClick={() => updateOrder(order.id, { status: 'COMPLETED' })}><Check size={15} /></button>}<button title={tr('editOrder')} onClick={() => setModal({ type: 'order-edit', order })}><Settings size={16} /></button>{!['COMPLETED', 'CANCELLED'].includes(order.status) && <button title={tr('markCancelled')} onClick={() => updateOrder(order.id, { status: 'CANCELLED' })}><X size={16} /></button>}</div></td></tr>)}
+        {filtered.map((order) => <tr key={order.id}><td><strong className="order-number">{order.id}</strong><small className="cell-sub">{order.createdAt} · {order.items.length} item{order.items.length !== 1 ? 's' : ''}</small></td><td><div className="customer-cell"><span className="customer-avatar">{order.customer.split(' ').map((part) => part[0]).slice(0, 2).join('')}</span>{order.customer}</div></td><td><span className={`type-tag type-${order.type.toLowerCase().replace(' ', '-')}`}>{tr(orderTypeKey(order.type))}</span></td><td><strong>{order.location}</strong><small className="cell-sub">{order.zone}</small></td><td>{order.source === 'QR Web' ? tr('qrWeb') : tr('mobileApp')}</td><td className="tabular"><strong>{money(order.total)}</strong></td><td><span className={`status-pill order-status ${statusClass(order.status)}`}><i />{tr(statusKey(order.status))}</span></td><td><div className="row-actions">{order.paymentStatus === 'pending' && <button title={tr('verifyPayment')} onClick={() => verifyPayment(order)}><CircleDollarSign size={16} /></button>}{order.status === 'READY' && <button className="mini-serve" title={tr('serve')} onClick={() => updateOrder(order.id, { status: 'COMPLETED' })}><Check size={15} /></button>}        <button title={tr('editOrder')} onClick={() => setModal({ type: 'order-edit', order })}><Settings size={16} /></button>{!['COMPLETED', 'CANCELLED'].includes(order.status) && <button title={tr('markCancelled')} onClick={() => updateOrder(order.id, { status: 'CANCELLED' })}><X size={16} /></button>}</div></td></tr>)}
       </tbody></table>{filtered.length === 0 && <EmptyState text={tr('noOrders')} />}</div>
       <div className="table-footer"><span>Showing <strong>{filtered.length}</strong> order{filtered.length !== 1 ? 's' : ''}</span><span className="kds-connected"><i /> Syncing with Kitchen Display</span></div>
     </section>
@@ -453,10 +465,12 @@ function StaffPage({ tr, staff, shifts, venue, venueId, setModal }) {
   return <>
     <PageHeading eyebrow="TEAM & SCHEDULING" title={tr('staff')} subtitle="Coordinate the kitchen and floor team across KDS-synced shifts." action={<button className="button primary" onClick={() => setModal({ type: 'staff-form', venueId })}><Plus size={17} />{tr('addStaff')}</button>} />
     <div className="shift-summary">{['Morning', 'Afternoon / Evening', 'Night shift'].map((shift, index) => {
-      const count = shifts.length
-        ? shifts.filter((record) => record.status === 'active' && shiftLabel(record) === shift).length
-        : staff.filter((person) => person.shift === shift && person.active).length
-      return <div className="shift-card" key={shift}><div className={`shift-icon shift-${index}`}><Clock3 size={18} /></div><span><small>{tr(shift === 'Afternoon / Evening' ? 'afternoon' : shift === 'Night shift' ? 'night' : 'morning')}</small><strong>{count} on shift</strong></span><span className="shift-time">{venue.shiftTimes?.[shift] || ['06:00 – 14:00', '14:00 – 22:00', '22:00 – 06:00'][index]}</span></div>
+      const shiftRecords = shifts.filter((record) => record.status === 'active' && shiftLabel(record) === shift)
+      const formatTime = (value) => value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : ''
+      const actualTimes = shiftRecords.length
+        ? `${formatTime(shiftRecords[0].start_time)} – ${formatTime(shiftRecords[0].end_time)}`
+        : 'No scheduled shifts'
+      return <div className="shift-card" key={shift}><div className={`shift-icon shift-${index}`}><Clock3 size={18} /></div><span><small>{tr(shift === 'Afternoon / Evening' ? 'afternoon' : shift === 'Night shift' ? 'night' : 'morning')}</small><strong>{shiftRecords.length} on shift</strong></span><span className="shift-time">{actualTimes}</span></div>
     })}</div>
     <section className="panel table-panel"><div className="table-toolbar"><div><h2>{tr('staffRoster')}</h2><span>{staff.length} team members · roles and stations synced with KDS</span></div><span className="kds-connected"><i /> Shift sync active</span></div><div className="responsive-table"><table><thead><tr><th>TEAM MEMBER</th><th>{tr('role').toUpperCase()}</th><th>{tr('primaryStation').toUpperCase()}</th><th>{tr('shift').toUpperCase()}</th><th>ACCOUNT</th><th /></tr></thead><tbody>{staff.map((person) => <tr key={person.id}><td><div className="customer-cell"><span className={`staff-avatar avatar-${person.role === 'Floor staff' ? 'floor' : 'kitchen'}`}>{person.name.split(' ').map((part) => part[0]).join('')}</span><div><strong>{person.name}</strong><small className="cell-sub">{person.role === 'Floor staff' ? 'Front of house' : 'Kitchen team'}</small></div></div></td><td><span className={`role-tag ${person.role === 'Floor staff' ? 'floor-role' : ''}`}>{tr(person.role === 'Floor staff' ? 'floorStaff' : 'staffKitchen')}</span></td><td>{person.station ? tr(stationKey(person.station)) : <span className="muted">—</span>}</td><td>{tr(person.shift === 'Afternoon / Evening' ? 'afternoon' : person.shift === 'Night shift' ? 'night' : 'morning')}</td><td><span className={`status-pill ${person.active ? 'status-available' : 'status-unavailable'}`}><i />{person.active ? tr('active') : 'Inactive'}</span></td><td><button className="row-action-alone" onClick={() => setModal({ type: 'staff-form', person })}><Settings size={16} /></button></td></tr>)}</tbody></table></div><div className="table-footer"><span>Kitchen and floor staff share one venue roster</span><button className="text-button" onClick={() => setModal({ type: 'shift-templates', venue })}>{tr('manageShiftTemplates')} <ArrowUpRight size={15} /></button></div></section>
     <div className="info-banner"><div className="info-banner-icon"><Users size={18} /></div><div><strong>One team, connected service</strong><span>Floor staff serve READY orders and manage table or room service—no separate waiter login required.</span></div></div>
@@ -512,16 +526,23 @@ function SettingsPage({ tr, venue, staff, onSave, onStaffChange, onManageRoster 
     setForm((current) => ({ ...current, [key]: value }))
     setSaved(false)
   }
-  const submit = (event) => {
+  const [error, setError] = useState('')
+  const submit = async (event) => {
     event.preventDefault()
-    onSave({
+    setError('')
+    try {
+      await onSave({
       ...form,
       taxRate: Number(form.taxRate),
       serviceCharge: Number(form.serviceCharge),
       slaMinutes: Number(form.slaMinutes),
       criticalSlaMinutes: Number(form.criticalSlaMinutes),
-    })
-    setSaved(true)
+      })
+      setSaved(true)
+    } catch (saveError) {
+      setSaved(false)
+      setError(saveError.message || tr('saveFailed'))
+    }
   }
   const Icon = section.icon
   return <>
@@ -557,10 +578,10 @@ function SettingsPage({ tr, venue, staff, onSave, onStaffChange, onManageRoster 
           {tab === 'team' && <>
             <label className="access-toggle"><input type="checkbox" checked={Boolean(form.kdsRequiresShift)} onChange={(event) => change('kdsRequiresShift', event.target.checked)} /><span><strong>{tr('shiftRequirement')}</strong><small>{tr('shiftRequirementHint')}</small></span></label>
             <div className="team-access-heading"><div><h3>{tr('teamMembers')}</h3><span>{staff.length} accounts · This venue</span></div><button type="button" className="button secondary compact" onClick={onManageRoster}><Users size={14} />{tr('manageRoster')}</button></div>
-            <div className="team-access-list">{staff.map((person) => <div className="team-access-row" key={person.id}><span className="staff-avatar">{person.name.split(' ').map((part) => part[0]).join('')}</span><span className="team-access-person"><strong>{person.name}</strong><small>{tr(person.role === 'Floor staff' ? 'floorStaff' : 'staffKitchen')}</small></span><button type="button" className={`access-state ${person.active ? 'enabled' : ''}`} onClick={() => { onStaffChange({ ...person, active: !person.active }); setSaved(true) }}><i />{tr(person.active ? 'teamEnabled' : 'teamDisabled')}</button></div>)}</div>
+            <div className="team-access-list">{staff.map((person) => <div className="team-access-row" key={person.id}><span className="staff-avatar">{person.name.split(' ').map((part) => part[0]).join('')}</span><span className="team-access-person"><strong>{person.name}</strong><small>{tr(person.role === 'Floor staff' ? 'floorStaff' : 'staffKitchen')}</small></span><button type="button" disabled title="Staff activation is not available through the live API" className={`access-state ${person.active ? 'enabled' : ''}`}><i />{tr(person.active ? 'teamEnabled' : 'teamDisabled')}</button></div>)}</div>
           </>}
           <div className="settings-footer">
-            <span className={saved ? 'saved-indicator' : ''}><span className={`pulse-dot ${saved ? 'green-pulse' : ''}`} />{saved ? tr('savedIndicator') : tr('settingsNote')}</span>
+            <span className={saved ? 'saved-indicator' : ''}>{error ? <span className="form-error">{error}</span> : <><span className={`pulse-dot ${saved ? 'green-pulse' : ''}`} />{saved ? tr('savedIndicator') : tr('settingsNote')}</>}</span>
             <button className="button primary" type="submit"><Check size={16} />{tr('saveSettings')}</button>
           </div>
         </form>
@@ -575,7 +596,6 @@ function Modal({ modal, setModal, data, tr, activeVenueId, changeVenue, refresh,
   if (modal.type === 'date-picker') return <DatePickerModal date={modal.date} onSelect={modal.onSelect} close={close} tr={tr} />
   if (modal.type === 'notifications') return <ModalFrame close={close} title={tr('notificationsTitle')}><div className="notification-list">{modal.orders.length ? modal.orders.map((order) => <button className="notification-row" key={order.id} onClick={() => { setPage('orders'); setFilter(order.status); close() }}><span className={`notification-mark ${statusClass(order.status)}`}><Bell size={15} /></span><span><strong>{order.status === 'READY' ? `${order.location} · ${tr('statusReady')}` : `${order.id} · ${tr(statusKey(order.status))}`}</strong><small>{order.customer} · {order.createdAt}</small></span><ChevronRight size={15} /></button>) : <EmptyState text={tr('noNotifications')} />}</div></ModalFrame>
   if (modal.type === 'help') return <ModalFrame close={close} title={tr('helpTitle')}><div className="help-modal-content"><div className="help-modal-icon"><Sparkles size={20} /></div><p>{tr('helpBody')}</p><button className="button primary" onClick={close}>{tr('close')}</button></div></ModalFrame>
-  if (modal.type === 'shift-templates') return <ShiftTemplatesModal venue={modal.venue} close={close} tr={tr} saveVenueSettings={saveVenueSettings} refresh={refresh} notify={notify} />
   if (modal.type === 'qr-list') return <ModalFrame close={close} title={tr('qrCodes')}><div className="qr-list">{modal.spaces.map((space) => <button key={space.id} onClick={() => setModal({ type: 'qr', space, occupied: space.occupied })}><QrCode size={16} /><span><strong>{space.label}</strong><small>{space.zone}</small></span><ChevronRight size={15} /></button>)}</div></ModalFrame>
   if (modal.type === 'menu-form') return <MenuForm item={modal.item} venueId={modal.venueId || activeVenueId} close={close} tr={tr} onSave={saveMenuEntry} />
   if (modal.type === 'staff-form') return <StaffForm person={modal.person} venueId={modal.venueId || activeVenueId} close={close} tr={tr} onSave={saveStaffMember} />
@@ -592,41 +612,16 @@ function DatePickerModal({ date, onSelect, close, tr }) {
   const [selectedDate, setSelectedDate] = useState(date)
   return <ModalFrame close={close} title={tr('dateLabel')}><form className="modal-form" onSubmit={(event) => { event.preventDefault(); onSelect(selectedDate); close() }}><label>{tr('dateLabel')}<input type="date" max={localDate()} value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)} required /></label><p className="form-hint">{tr('todayOrders')}</p><div className="modal-form-actions"><button type="button" className="button secondary" onClick={close}>{tr('cancel')}</button><button type="submit" className="button primary"><Check size={15} />{tr('apply')}</button></div></form></ModalFrame>
 }
-function ShiftTemplatesModal({ venue, close, tr, saveVenueSettings, refresh, notify }) {
-  const defaultTimes = { Morning: '06:00 – 14:00', 'Afternoon / Evening': '14:00 – 22:00', 'Night shift': '22:00 – 06:00' }
-  const [shiftTimes, setShiftTimes] = useState(() => ({ ...defaultTimes, ...venue.shiftTimes }))
-  const update = (shift, value) => setShiftTimes((current) => ({ ...current, [shift]: value }))
-  const submit = (event) => {
-    event.preventDefault()
-    saveVenueSettings(venue.venueId, { shiftTimes })
-    refresh()
-    notify(tr('saved'))
-    close()
-  }
-  return <ModalFrame close={close} title={tr('manageShiftTemplates')}><form className="modal-form" onSubmit={submit}>{Object.entries(shiftTimes).map(([shift, time]) => <label key={shift}>{tr(shift === 'Afternoon / Evening' ? 'afternoon' : shift === 'Night shift' ? 'night' : 'morning')}<input value={time} onChange={(event) => update(shift, event.target.value)} required maxLength="25" /></label>)}<p className="form-hint">{tr('shiftTemplateHint')}</p><div className="modal-form-actions"><button type="button" className="button secondary" onClick={close}>{tr('cancel')}</button><button type="submit" className="button primary"><Check size={15} />{tr('save')}</button></div></form></ModalFrame>
-}
 function OrderEditForm({ order, close, tr, updateOrder }) {
-  const [error, setError] = useState('')
-  const [form, setForm] = useState({
-    items: order.items.join(', '),
-    total: order.total,
-    location: order.location,
-    status: order.status,
-  })
-  const change = (key, value) => setForm((current) => ({ ...current, [key]: value }))
+  const [status, setStatus] = useState(order.status)
   const submit = (event) => {
     event.preventDefault()
-    const items = form.items.split(',').map((item) => item.trim()).filter(Boolean)
-    if (!items.length) { setError(tr('itemsRequired')); return }
-    updateOrder(order.id, { ...form, items, total: Number(form.total) })
+    updateOrder(order.id, { status })
     close()
   }
   return <ModalFrame close={close} title={`${tr('editOrder')} · ${order.id}`}><form className="modal-form" onSubmit={submit}>
-    <p className="modal-description">{tr('modificationAlert')}</p>
-    <label>{tr('items')}<input required value={form.items} onChange={(event) => { change('items', event.target.value); setError('') }} /></label>
-    {error && <span className="form-error">{error}</span>}
-    <div className="field-row"><label>{tr('location')}<input required value={form.location} onChange={(event) => change('location', event.target.value)} /></label><label>{tr('total')} (ETB)<input type="number" min="0" required value={form.total} onChange={(event) => change('total', event.target.value)} /></label></div>
-    <label>{tr('status')}<select value={form.status} onChange={(event) => change('status', event.target.value)}>{['SENT_TO_KITCHEN', 'PREPARING', 'READY', 'COMPLETED', 'CANCELLED'].map((status) => <option key={status} value={status}>{tr(statusKey(status))}</option>)}</select></label>
+    <p className="modal-description">Update the order status in the live platform database.</p>
+    <label>{tr('status')}<select value={status} onChange={(event) => setStatus(event.target.value)}>{['SENT_TO_KITCHEN', 'PREPARING', 'READY', 'COMPLETED', 'CANCELLED'].map((value) => <option key={value} value={value}>{tr(statusKey(value))}</option>)}</select></label>
     <div className="modal-form-actions"><button type="button" className="button secondary" onClick={close}>{tr('cancel')}</button><button className="button primary" type="submit"><Check size={15} />{tr('save')}</button></div>
   </form></ModalFrame>
 }

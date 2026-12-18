@@ -1,59 +1,34 @@
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
-
-async function get(path) {
-  const response = await fetch(`${API_BASE_URL.replace(/\/$/, '')}${path}`);
-  if (!response.ok) {
-    const payload = await response.json();
-    const message = typeof payload.error === 'string' && payload.error.trim()
-      ? payload.error
-      : `DineFlow API request failed (${response.status}).`;
-    throw new Error(message);
-  }
-  return response.json();
-}
-
-async function write(path, method, body) {
-  const response = await fetch(`${API_BASE_URL.replace(/\/$/, '')}${path}`, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const payload = await response.json();
-    const message = typeof payload.error === 'string' && payload.error.trim()
-      ? payload.error
-      : `DineFlow API request failed (${response.status}).`;
-    throw new Error(message);
-  }
-  return response.json();
-}
+import { API_BASE_URL, apiRequest } from '../api.js'
+export { API_BASE_URL }
 
 export function createPlatformVenue(payload) {
-  return write('/api/venues', 'POST', payload);
+  return apiRequest('/api/venues', { method: 'POST', body: payload })
 }
-
 export function updatePlatformVenue(id, payload) {
-  return write(`/api/venues/${encodeURIComponent(id)}`, 'PATCH', payload);
+  return apiRequest(`/api/venues/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload })
+}
+export function deletePlatformVenue(id) {
+  return apiRequest(`/api/venues/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 export async function getPlatformData() {
-  const results = await Promise.allSettled([
-    get('/api/venues'),
-    get('/api/orders'),
-    get('/api/feedback'),
-  ]);
-  const errors = [];
+  const paths = ['/api/super-admin/venues', '/api/orders', '/api/feedback', '/api/super-admin/overview', '/api/super-admin/users', '/api/super-admin/audit-logs']
+  const results = await Promise.allSettled(paths.map((path) => apiRequest(path)))
+  const errors = []
   const values = results.map((result, index) => {
-    const path = ['/api/venues', '/api/orders', '/api/feedback'][index];
     if (result.status === 'rejected') {
-      errors.push(`${path}: ${result.reason.message}`);
-      return null;
+      errors.push(`${paths[index]}: ${result.reason.message}`)
+      return null
     }
-    if (!Array.isArray(result.value)) {
-      errors.push(`${path}: expected an array response.`);
-      return null;
-    }
-    return result.value;
-  });
-  return { venues: values[0], orders: values[1], feedback: values[2], errors };
+    return result.value
+  })
+  return {
+    venues: values[0],
+    orders: values[1],
+    feedback: values[2],
+    overview: values[3],
+    users: values[4],
+    audit: values[5],
+    errors,
+  }
 }

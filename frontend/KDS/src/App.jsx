@@ -7,14 +7,15 @@ import {
   UserRound, Users, Utensils, Volume2, VolumeX, Wifi, WifiOff, X,
 } from 'lucide-react';
 import translations from './i18n/translations.js';
+import { apiRequest, clearSession, getSession, saveSession } from './api.js';
 import {
   acknowledgeOrderUpdate, addTestOrder, API_ENDPOINTS, confirmServed, getActiveDishCounts,
-  activateShift, getApiBaseUrl, getOrderSla, getState, listVenues,
+  activateShift, fetchShifts, getApiBaseUrl, getOrderSla, getState, listVenues,
   markInventoryRead, markReady, recallLast, setHandoverNotes, setPreference,
   setShiftAssignment, setVenue, SHIFT_SCHEDULE, simulateOrderCancellation,
   simulateOrderModification, startConnectionMonitor, startOrderClock, STATIONS,
   startPreparing, subscribe, toggleInventoryOut, toggleItem, fetchOrders,
-  replaceOrdersFromApi, updateBackendKitchenStatus,
+  replaceOrdersFromApi, setShifts, setVenues, updateBackendKitchenStatus,
 } from './services/kitchenApi.js';
 import { playAlertChime, playChime } from './utils/sound.js';
 
@@ -55,13 +56,18 @@ function App() {
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [notice, setNotice] = useState('');
+  const [authSession, setAuthSession] = useState(getSession);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   const alertSequence = useRef(data.alertSequence || 0);
   const t = translations[language];
   const setLanguage = (value) => setPreference('language', value);
   const venue = listVenues().find((item) => item.id === data.activeVenueId) || listVenues()[0];
-  const activeShift = SHIFT_SCHEDULE.find((shift) => shift.id === data.activeShiftId) || SHIFT_SCHEDULE[0];
-  const onDutyAssignment = data.shiftAssignments[activeShift.id];
-  const onDutyInitials = onDutyAssignment.staff.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase();
+  const activeShift = SHIFT_SCHEDULE.find((shift) => shift.id === data.activeShiftId);
+  const onDutyAssignment = activeShift ? data.shiftAssignments[activeShift.id] : null;
+  const displayName = authSession?.user?.name || onDutyAssignment?.staff || 'Kitchen staff';
+  const displayStation = onDutyAssignment?.station || '';
+  const onDutyInitials = displayName.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase();
   const showNotice = (message) => setNotice(message);
 
   useEffect(() => {
@@ -70,6 +76,34 @@ function App() {
   }, [language]);
 
   useEffect(() => {
+    if (!authSession?.token) return undefined;
+    let active = true;
+    apiRequest('/api/venues').then((rows) => {
+      if (!Array.isArray(rows)) throw new Error('The venues endpoint returned an unexpected response.');
+      const venueId = Number(authSession.user?.venueId);
+      const assignedVenues = rows.filter((row) => Number(row.id) === venueId);
+      if (!assignedVenues.length) throw new Error('No venue is assigned to this kitchen account.');
+      if (active) setVenues(assignedVenues);
+    }).catch((error) => {
+      if (active) showNotice(`Live venues unavailable: ${error.message}`);
+    });
+    return () => { active = false; };
+  }, [authSession?.token]);
+
+  useEffect(() => {
+    if (!authSession?.token || !data.activeVenueId) return undefined;
+    let active = true;
+    fetchShifts(data.activeVenueId).then((rows) => {
+      if (!Array.isArray(rows)) throw new Error('The shifts endpoint returned an unexpected response.');
+      if (active) setShifts(rows);
+    }).catch((error) => {
+      if (active) showNotice(`Live shifts unavailable: ${error.message}`);
+    });
+    return () => { active = false; };
+  }, [authSession?.token, data.activeVenueId]);
+
+  useEffect(() => {
+    if (!authSession?.token || !data.activeVenueId) return undefined;
     let disposed = false;
     let lastError = '';
     const syncOrders = async () => {
@@ -91,7 +125,7 @@ function App() {
       disposed = true;
       window.clearInterval(interval);
     };
-  }, [data.activeVenueId]);
+  }, [authSession?.token, data.activeVenueId]);
 
   useEffect(() => {
     const handleNavigate = (event) => setPage(event.detail);
@@ -152,16 +186,10 @@ function App() {
     showNotice(recallLast() ? t.recalled : t.nothingToRecall);
   };
   const handleKitchenStatus = async (id, status, transition) => {
-    if (/^\d+$/.test(String(id))) {
-      try {
-        await updateBackendKitchenStatus(id, status);
-      } catch (error) {
-        showNotice(`Kitchen status was not updated: ${error.message}`);
-        return;
-      }
-    } else {
-      transition();
-      showNotice('Demo order updated locally; it has no database record to sync.');
+    try {
+      await updateBackendKitchenStatus(id, status);
+    } catch (error) {
+      showNotice(`Kitchen status was not updated: ${error.message}`);
       return;
     }
     transition();
@@ -175,6 +203,31 @@ function App() {
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen?.();
   };
+
+  async function submitLogin(event) {
+    event.preventDefault();
+    try {
+      const session = saveSession(await apiRequest('/api/auth/login/kds', {
+        method: 'POST', body: { email: loginEmail, password: loginPassword },
+      }));
+      setAuthSession(session);
+      setLoginPassword('');
+    } catch (error) {
+      showNotice(`Sign in failed: ${error.message}`);
+    }
+  }
+
+  if (!authSession?.token) {
+    return <main className="app-shell"><section className="panel content-panel" style={{ maxWidth: 420, margin: '12vh auto', padding: 28 }}>
+      <h1>DineFlow Kitchen Display</h1><p>Sign in with a Kitchen Staff account.</p>
+      <form onSubmit={submitLogin} style={{ display: 'grid', gap: 12 }}>
+        <label>Email<input type="email" autoComplete="username" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} required /></label>
+        <label>Password<input type="password" autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} required /></label>
+        <button className="button button-primary" type="submit">Sign in</button>
+      </form>{notice && <p role="alert">{notice}</p>}
+    </section></main>;
+  }
+  if (!venue) return <main className="app-shell"><p role="status">{notice || 'Loading live venues…'}</p></main>;
 
   return (
     <div className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}${drawerOpen ? ' drawer-open' : ''}`}>
@@ -247,8 +300,8 @@ function App() {
             <button className="top-action fullscreen-action" aria-label={t.fullscreen} onClick={handleFullscreen}><Expand size={16} /><span>{t.fullscreen}</span></button>
             <div className="profile-chip">
               <div className="profile-avatar">{onDutyInitials}<span className="presence-dot" /></div>
-              <div className="profile-copy"><strong>{onDutyAssignment.staff}</strong><small>{t[stationNames[onDutyAssignment.station]]} <i /> {t.available}</small></div>
-              <ChevronDown size={14} className="profile-chevron" />
+              <div className="profile-copy"><strong>{displayName}</strong><small>{displayStation ? (t[stationNames[displayStation]] || displayStation) : 'Kitchen staff'} <i /> {t.available}</small></div>
+              <button className="icon-button" aria-label="Sign out" onClick={() => { clearSession(); setAuthSession(null); }}>↪</button>
             </div>
           </div>
         </header>
@@ -397,17 +450,6 @@ function OrderQueue({ data, venue, t, compact = false, showHeading = true, showN
     const query = search.trim().toLowerCase();
     return !query || [order.id, order.guest, order.location, ...order.items.map((item) => item.name)].join(' ').toLowerCase().includes(query);
   }), [data.orders, venue.id, search, station, status]);
-  const createTestOrder = () => {
-    addTestOrder();
-    if (data.preferences.sound) playChime();
-    showNotice(t.orderAdded);
-  };
-  const simulateChange = () => {
-    if (!simulateOrderModification()) showNotice(t.noOrderToModify);
-  };
-  const simulateCancellation = () => {
-    if (!simulateOrderCancellation()) showNotice(t.noOrderToCancel);
-  };
   return (
     <section className={`queue-section${compact ? ' compact-queue' : ''}`}>
       {showHeading && <PageHeading eyebrow={t.workspace} title={t.queue} copy={`${data.orders.filter((order) => order.venueId === venue.id).length} active tickets · ${venue.name}`} />}
@@ -417,11 +459,6 @@ function OrderQueue({ data, venue, t, compact = false, showHeading = true, showN
         <div className="search-field"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t.search} aria-label={t.search} />{search && <button aria-label="Clear search" onClick={() => setSearch('')}><X size={14} /></button>}</div>
         <label className="select-field"><ListFilter size={15} /><select value={station} onChange={(event) => setStation(event.target.value)} aria-label={t.station}><option value="all">{t.allStations}</option>{STATIONS.map((item) => <option value={item} key={item}>{t[stationNames[item]]}</option>)}</select><ChevronDown size={14} /></label>
         <label className="select-field"><select value={status} onChange={(event) => setStatus(event.target.value)} aria-label={t.allStatuses}><option value="all">{t.allStatuses}</option><option value="SENT_TO_KITCHEN">{t.sent}</option><option value="PREPARING">{t.preparing}</option><option value="READY">{t.ready}</option><option value="CANCELLED">{t.cancelled}</option></select><ChevronDown size={14} /></label>
-        {!compact && <>
-          <button className="button button-quiet" onClick={createTestOrder}><Plus size={16} />{t.newOrder}</button>
-          <button className="button button-warning" onClick={simulateChange}><Pencil size={14} />{t.simulateChange}</button>
-          <button className="button button-danger" onClick={simulateCancellation}><Ban size={14} />{t.simulateCancel}</button>
-        </>}
       </div>
       {orders.length ? <div className={`order-grid${data.preferences.compact ? ' dense' : ''}`}>
         {orders.map((order) => <OrderCard order={order} key={order.id} t={t} now={currentTime} onServed={onServed} onKitchenStatus={onKitchenStatus} showNotice={showNotice} />)}
@@ -510,14 +547,13 @@ function Inventory({ data, t, showNotice }) {
 }
 
 function Shifts({ data, t, showNotice }) {
-  const activeShift = SHIFT_SCHEDULE.find((shift) => shift.id === data.activeShiftId) || SHIFT_SCHEDULE[0];
-  const assignment = data.shiftAssignments[activeShift.id];
-  const shiftTitleKeys = {
-    morning: 'morningShift',
-    afternoon: 'afternoonShift',
-    night: 'nightShift',
-  };
+  const activeShift = SHIFT_SCHEDULE.find((shift) => shift.id === data.activeShiftId);
   const stationLabel = (station) => t[stationNames[station]] || station;
+
+  if (!SHIFT_SCHEDULE.length) return <>
+    <PageHeading eyebrow={t.workspace} title={t.shiftsTitle} copy={t.shiftsCopy} />
+    <section className="panel content-panel"><p>No live shift records are configured for this venue.</p></section>
+  </>;
 
   return <>
     <PageHeading eyebrow={t.workspace} title={t.shiftsTitle} copy={t.shiftsCopy} />
@@ -529,22 +565,8 @@ function Shifts({ data, t, showNotice }) {
         </div>
         <div className="shift-current-banner">
           <span>{t.shiftActive}</span>
-          <h3>{t[shiftTitleKeys[activeShift.id]]}</h3>
+          <h3>{activeShift.staff.join(', ')}</h3>
           <p><Clock3 size={15} />{activeShift.startTime} – {activeShift.endTime}</p>
-        </div>
-        <div className="shift-assignment-grid">
-          <label className="shift-field">
-            <span>{t.staffOnDuty}</span>
-            <select value={assignment.staff} onChange={(event) => setShiftAssignment('staff', event.target.value)}>
-              {activeShift.staff.map((staff) => <option key={staff} value={staff}>{staff}</option>)}
-            </select>
-          </label>
-          <label className="shift-field">
-            <span>{t.activeStation}</span>
-            <select value={assignment.station} onChange={(event) => setShiftAssignment('station', event.target.value)}>
-              {activeShift.stations.map((station) => <option key={station} value={station}>{stationLabel(station)}</option>)}
-            </select>
-          </label>
         </div>
         <div className="shift-roster">
           <strong>{t.assignedTeam}</strong>
@@ -565,7 +587,7 @@ function Shifts({ data, t, showNotice }) {
             const isActive = shift.id === activeShift.id;
             return <article className={`shift-schedule-entry${isActive ? ' selected' : ''}`} key={shift.id}>
               <div className="shift-schedule-title">
-                <h3>{t[shiftTitleKeys[shift.id]]}</h3>
+                <h3>{shift.staff.join(', ')}</h3>
                 <span><Clock3 size={13} />{shift.startTime} – {shift.endTime}</span>
               </div>
               <p>{shift.staff.join(' · ')}</p>
@@ -610,13 +632,13 @@ function Shifts({ data, t, showNotice }) {
   </>;
 }
 
-function Profile({ venue, t }) {
+function Profile({ venue, t, user }) {
   const base = getApiBaseUrl();
   return <>
     <PageHeading eyebrow={t.workspace} title={t.profileTitle} copy={t.profileCopy} />
     <div className="profile-layout">
       <section className="panel staff-profile-card">
-        <div className="staff-profile-top"><div className="staff-profile-avatar">YT<span className="presence-dot" /></div><div><h2>Yonas Tadesse</h2><p>Kitchen Staff · {venue.name}</p></div></div>
+        <div className="staff-profile-top"><div className="staff-profile-avatar">{String(user?.name || 'K').slice(0, 2).toUpperCase()}<span className="presence-dot" /></div><div><h2>{user?.name || 'Kitchen staff'}</h2><p>{user?.role || 'Kitchen staff'} · {venue.name}</p></div></div>
         <div className="profile-divider" />
         <div className="profile-detail-row"><span>{t.station}</span><strong>{t.hotKitchen}, {t.grill}</strong></div>
         <div className="profile-detail-row"><span>{t.availability}</span><strong className="available-state"><i />{t.available}</strong></div>
@@ -625,9 +647,9 @@ function Profile({ venue, t }) {
       </section>
     </div>
     <section className="panel content-panel endpoints-panel">
-      <div className="panel-heading"><div><h2>{t.backend}</h2><p>REST contract · {base || 'VITE_API_BASE_URL not configured'}</p></div><span className="api-status"><i />{base ? 'Configured' : t.frontendOnly}</span></div>
+      <div className="panel-heading"><div><h2>{t.backend}</h2><p>REST contract · {base || 'VITE_API_URL not configured'}</p></div><span className="api-status"><i />{base ? 'Configured' : t.frontendOnly}</span></div>
       <div className="endpoint-list">{API_ENDPOINTS.map(({ method, name, path }) => <div className="endpoint-row" key={path}><span className="http-method">{method}</span><strong>{name}</strong><code>{base}{path}</code><ArrowRight size={15} /></div>)}</div>
-      <div className="endpoint-footnote"><CircleHelp size={15} />Orders and kitchen status use the shared backend. Inventory and demo controls remain local to this display.</div>
+      <div className="endpoint-footnote"><CircleHelp size={15} />Orders and kitchen status are read from and written to the live backend.</div>
     </section>
   </>;
 }

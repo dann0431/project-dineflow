@@ -100,24 +100,14 @@ const translations = {
   },
 };
 
-const STORAGE_KEY = 'dineflow-language';
+let currentLanguage = 'en';
 
 export function getInitialLanguage() {
-  try {
-    const saved = window.localStorage.getItem(STORAGE_KEY);
-    return saved === 'am' ? 'am' : 'en';
-  } catch (error) {
-    console.warn('Could not read the saved language preference.', error);
-    return 'en';
-  }
+  return currentLanguage;
 }
 
 export function saveLanguage(language) {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, language);
-  } catch (error) {
-    console.warn('Could not save the language preference.', error);
-  }
+  currentLanguage = language === 'am' ? 'am' : 'en';
 }
 
 export function translate(language, key) {

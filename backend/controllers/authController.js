@@ -55,6 +55,7 @@ function publicUser(user) {
     phone: user.phone,
     role: user.role,
     restaurantId: user.restaurant_id,
+    venueId: user.venue_id,
   };
 }
 

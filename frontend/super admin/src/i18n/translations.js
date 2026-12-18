@@ -254,19 +254,9 @@ export function getTranslation(language, key) {
   return translations[language]?.[key] || translations.en[key] || key;
 }
 
-export function getSavedLanguage() {
-  try {
-    return localStorage.getItem('dineflow-language') || 'en';
-  } catch (error) {
-    console.warn('Unable to read language preference.', error);
-    return 'en';
-  }
-}
+let currentLanguage = 'en';
+export function getSavedLanguage() { return currentLanguage; }
 
 export function saveLanguage(language) {
-  try {
-    localStorage.setItem('dineflow-language', language);
-  } catch (error) {
-    console.warn('Unable to save language preference.', error);
-  }
+  currentLanguage = language === 'am' ? 'am' : 'en';
 }

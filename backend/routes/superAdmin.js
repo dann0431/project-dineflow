@@ -7,6 +7,7 @@ const router = express.Router();
 router.use(requireAuth, requireRole('SUPER_ADMIN'));
 router.get('/overview', c.overview);
 router.get('/users', c.users);
+router.get('/venues', c.venues);
 router.get('/restaurants', c.restaurants);
 router.get('/audit-logs', c.auditLogs);
 

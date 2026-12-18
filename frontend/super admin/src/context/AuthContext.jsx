@@ -1,6 +1,5 @@
 import { createContext, useContext, useMemo, useState } from 'react';
 import { authenticate, clearSession, getSession } from '../services/authService.js';
-import { logAdminLogin } from '../services/localDataService.js';
 
 const AuthContext = createContext(null);
 
@@ -8,10 +7,9 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(getSession);
   const value = useMemo(() => ({
     user,
-    login(email, password, remember) {
-      const session = authenticate(email, password, remember);
+    async login(email, password) {
+      const session = await authenticate(email, password);
       setUser(session);
-      logAdminLogin();
       return session;
     },
     logout() {

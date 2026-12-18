@@ -1,7 +1,8 @@
 const jwt = require('jsonwebtoken');
 
 function getSecret() {
-  return process.env.JWT_SECRET || 'dineflow-development-secret';
+  if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET is not configured');
+  return process.env.JWT_SECRET;
 }
 
 function signToken(user) {
@@ -10,6 +11,7 @@ function signToken(user) {
       userId: user.id,
       role: user.role,
       restaurantId: user.restaurant_id ?? user.restaurantId ?? null,
+      venueId: user.venue_id ?? user.venueId ?? null,
     },
     getSecret(),
     { expiresIn: process.env.JWT_EXPIRES_IN || '12h' }
