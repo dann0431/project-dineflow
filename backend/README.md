@@ -10,7 +10,7 @@ npm start
 ```
 
 Set `DATABASE_URL` to a Neon connection string and set a strong `JWT_SECRET`.
-On startup, the server runs `ensureSchema` against that database. It creates any missing prerequisite and required tables with `CREATE TABLE IF NOT EXISTS`, guarded by a shared promise and PostgreSQL advisory transaction lock. Existing tables are not altered. If initialization fails, the error is logged and the server does not begin listening.
+On startup, the server runs `ensureSchema` against that database. It creates missing tables with `CREATE TABLE IF NOT EXISTS` and adds missing compatibility columns with `ADD COLUMN IF NOT EXISTS`, guarded by a shared promise and PostgreSQL advisory transaction lock. A legacy numeric `orders.user_id` is copied into `customer_id` when present. Existing rows are preserved; foreign-key validation is deferred if legacy values conflict. If initialization fails, the error is logged and the server does not begin listening.
 
 ## Database setup and migrations
 
