@@ -1,5 +1,6 @@
 const STORAGE_KEY = 'dineflow-customer-state-v1';
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
+const AUTH_STORAGE_KEY = 'dineflow-customer-auth-v1';
+export const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://project-dineflow.onrender.com';
 export const TAX_RATE = 0.15;
 export const SERVICE_RATE = 0.10;
 
@@ -76,6 +77,34 @@ export function subscribe(listener) {
 
 export function getSnapshot() {
   return state;
+}
+
+export function getAuthSession() {
+  try {
+    const stored = window.localStorage.getItem(AUTH_STORAGE_KEY);
+    if (!stored) return null;
+    const session = JSON.parse(stored);
+    const token = session?.accessToken || session?.token;
+    if (!token || !session.user) return null;
+    return { ...session, token, accessToken: token };
+  } catch (error) {
+    console.warn('Could not read the saved customer login session.', error);
+    return null;
+  }
+}
+
+export function saveAuthSession(session) {
+  const token = session?.accessToken || session?.token;
+  if (!token || !session.user || typeof session.user !== 'object') {
+    throw new Error('The server returned an invalid login response.');
+  }
+  const saved = { token, accessToken: token, user: session.user };
+  window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(saved));
+  return saved;
+}
+
+export function clearAuthSession() {
+  window.localStorage.removeItem(AUTH_STORAGE_KEY);
 }
 
 export const venues = seedVenues;
@@ -253,9 +282,13 @@ export function requestVenueAction(orderId, action) {
 }
 
 export async function apiRequest(path, { method = 'GET', body } = {}) {
+  const token = getAuthSession()?.token;
   const response = await fetch(`${API_BASE_URL.replace(/\/$/, '')}${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   if (!response.ok) {
@@ -269,6 +302,8 @@ export async function apiRequest(path, { method = 'GET', body } = {}) {
 }
 
 export const restApi = {
+  loginCustomer: (payload) => apiRequest('/api/auth/login', { method: 'POST', body: payload }),
+  registerCustomer: (payload) => apiRequest('/api/auth/register', { method: 'POST', body: payload }),
   getVenues: () => apiRequest('/api/venues'),
   getMenu: () => apiRequest('/api/menu'),
   getCustomerOrders: () => apiRequest('/api/orders'),

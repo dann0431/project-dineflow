@@ -1,14 +1,15 @@
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
 import {
-  ArrowDownLeft, ArrowRight, Bell, Check, CheckCircle2, ChefHat, ChevronDown,
+  ArrowRight, Bell, Check, CheckCircle2, ChefHat, ChevronDown,
   CircleHelp, Clock3, CreditCard, Facebook, Globe2, Heart, House, Instagram, MapPin, Menu as MenuIcon,
-  Minus, PackageCheck, Plus, QrCode, Search, Settings, ShoppingBag, ShoppingCart, Smartphone, Star,
+  LogIn, LogOut, Minus, PackageCheck, Plus, QrCode, Search, Settings, ShoppingBag, ShoppingCart, Smartphone, Star,
   Store, Twitter, UserRound, Utensils, X,
 } from 'lucide-react';
 import {
-  addToCart, cancelOrder, clearCart, createOrder, foodCategories, getApiVenueId, getSnapshot, getTotals,
+  addToCart, cancelOrder, clearAuthSession, clearCart, createOrder, foodCategories, getApiVenueId,
+  getAuthSession, getSnapshot, getTotals,
   getVenueMenu, modifyOrder, occupiedTables, removeFromCart, requestVenueAction, saveProfile,
-  restApi, setCart, submitFeedback, subscribe, updateCartItem, updateOrder, venues,
+  restApi, saveAuthSession, setCart, submitFeedback, subscribe, updateCartItem, updateOrder, venues,
 } from './services/customerApi.js';
 import { getInitialLanguage, saveLanguage, translate } from './i18n/translations.js';
 
@@ -42,6 +43,16 @@ function Brand({ compact = false }) {
 
 function App() {
   const data = useSyncExternalStore(subscribe, getSnapshot);
+  const [authSession, setAuthSession] = useState(getAuthSession);
+  const [authMode, setAuthMode] = useState('login');
+  const [authName, setAuthName] = useState('');
+  const [authPhone, setAuthPhone] = useState('');
+  const [authEmail, setAuthEmail] = useState(() => data.profile.email || '');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [pendingAuthAction, setPendingAuthAction] = useState(null);
   const [language, setLanguage] = useState(getInitialLanguage);
   const [venueId, setVenueId] = useState(() => {
     const query = new URLSearchParams(window.location.search);
@@ -147,6 +158,10 @@ function App() {
   }
 
   function navigate(page) {
+    if (page === 'profile' && !authSession?.token) {
+      openAuth();
+      return;
+    }
     setActivePage(page);
     setDrawerOpen(false);
     if (page === 'menu') document.getElementById('food-menu')?.scrollIntoView({ behavior: 'smooth' });
@@ -177,7 +192,8 @@ function App() {
     return true;
   }
 
-  function startCheckout() {
+  function startCheckout(skipAuth = false) {
+    if (!skipAuth && !requireCustomerAuth({ type: 'checkout' })) return;
     setFormError('');
     if (!cartForVenue.length) return;
     if (!validateLocation()) {
@@ -188,7 +204,85 @@ function App() {
     setModal('checkout');
   }
 
+  function requireCustomerAuth(action) {
+    if (authSession?.token) return true;
+    setPendingAuthAction(action);
+    setAuthMode('login');
+    setAuthError('Please log in to continue.');
+    setAuthRequired(true);
+    setModal('auth');
+    return false;
+  }
+
+  function getCustomerIdentity() {
+    const user = getAuthSession()?.user;
+    return {
+      name: user?.name || data.profile.name,
+      email: user?.email || data.profile.email,
+      phone: user?.phone || data.profile.phone,
+    };
+  }
+
+  function openAuth() {
+    setAuthMode('login');
+    setAuthError('');
+    setAuthRequired(false);
+    setDrawerOpen(false);
+    setModal('auth');
+  }
+
+  async function submitAuth(event) {
+    event.preventDefault();
+    setAuthError('');
+    setAuthLoading(true);
+    try {
+      const payload = { email: authEmail.trim(), password: authPassword };
+      const response = authMode === 'register'
+        ? await restApi.registerCustomer({ ...payload, name: authName.trim(), phone: authPhone.trim() || null })
+        : await restApi.loginCustomer(payload);
+      const session = saveAuthSession(response);
+      const profile = {
+        ...data.profile,
+        name: session.user.name || data.profile.name,
+        email: session.user.email || authEmail.trim(),
+        phone: session.user.phone || data.profile.phone,
+      };
+      saveProfile(profile);
+      setProfileDraft(profile);
+      setPaymentEmail(profile.email);
+      setAuthSession(session);
+      setAuthPassword('');
+      setAuthRequired(false);
+      setModal('');
+      const pendingAction = pendingAuthAction;
+      setPendingAuthAction(null);
+      if (pendingAction?.type === 'checkout') startCheckout(true);
+      if (pendingAction?.type === 'feedback') sendFeedback(pendingAction.order, true);
+      if (pendingAction?.type === 'contact-feedback') sendContactFeedback(true);
+    } catch (error) {
+      setAuthError(error instanceof TypeError
+        ? 'Unable to connect to DineFlow. Check your internet connection and try again.'
+        : error.message || 'Login failed. Please try again.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  function logout() {
+    clearAuthSession();
+    setAuthSession(null);
+    setPendingAuthAction(null);
+    const guestProfile = { ...data.profile, name: 'Guest', email: '', phone: '' };
+    saveProfile(guestProfile);
+    setProfileDraft(guestProfile);
+    setAuthMode('login');
+    setAuthError('You have been logged out. Log in to continue.');
+    setAuthRequired(true);
+    setModal('auth');
+  }
+
   async function submitPayment() {
+    if (!requireCustomerAuth({ type: 'checkout' })) return;
     setFormError('');
     if (paymentMethod === 'TELEBIRR' && !/^0[79]\d{8}$/.test(paymentPhone.replace(/\s+/g, ''))) {
       setFormError(t('invalidPhone'));
@@ -205,7 +299,8 @@ function App() {
     setPaymentState('processing');
     await new Promise((resolve) => window.setTimeout(resolve, 850));
     const status = paymentMethod === 'PAY_AT_VENUE' ? 'PENDING' : 'PAID';
-    const customer = { ...data.profile, phone: paymentPhone || data.profile.phone, email: paymentEmail || data.profile.email };
+    const identity = getCustomerIdentity();
+    const customer = { ...data.profile, ...identity, phone: paymentPhone || identity.phone, email: paymentEmail || identity.email };
     let remoteOrder;
     let syncError = '';
     try {
@@ -320,20 +415,22 @@ function App() {
     setToast('Previous items added to your order.');
   }
 
-  async function sendFeedback(order) {
+  async function sendFeedback(order, skipAuth = false) {
+    if (!skipAuth && !requireCustomerAuth({ type: 'feedback', order })) return;
     if (!feedbackRating) {
       setFormError(t('ratePrompt'));
       return;
     }
     setFormError('');
+    const identity = getCustomerIdentity();
     try {
       await restApi.createCustomerFeedback({
         venue_id: getApiVenueId(order.venueId),
-        customer_name: data.profile.name || null,
-        contact_info: data.profile.email || data.profile.phone || null,
+        customer_name: identity.name || null,
+        contact_info: identity.email || identity.phone || null,
         message: `Rating: ${feedbackRating}/5. ${feedbackComment}`.trim(),
       });
-      submitFeedback({ venueId: order.venueId, orderId: order.id, rating: feedbackRating, comment: feedbackComment, customerName: data.profile.name });
+      submitFeedback({ venueId: order.venueId, orderId: order.id, rating: feedbackRating, comment: feedbackComment, customerName: identity.name });
       updateOrder(order.id, { feedbackSubmitted: true });
       setToast(t('feedbackThanks'));
     } catch (error) {
@@ -341,15 +438,17 @@ function App() {
     }
   }
 
-  async function sendContactFeedback() {
+  async function sendContactFeedback(skipAuth = false) {
+    if (!skipAuth && !requireCustomerAuth({ type: 'contact-feedback' })) return;
     const message = contactFeedback.trim();
     if (!message) return;
     setFormError('');
+    const identity = getCustomerIdentity();
     try {
       await restApi.createCustomerFeedback({
         venue_id: getApiVenueId(currentVenue.id),
-        customer_name: data.profile.name || null,
-        contact_info: data.profile.email || data.profile.phone || null,
+        customer_name: identity.name || null,
+        contact_info: identity.email || identity.phone || null,
         message,
       });
       setContactFeedbackSent(true);
@@ -372,7 +471,10 @@ function App() {
           </button>
         ))}
       </nav>
-      <button className="nav-link logout-link" onClick={() => setToast('You are browsing as a guest.')}><ArrowDownLeft size={18} />{t('logout')}</button>
+      <button className="nav-link logout-link" onClick={authSession ? logout : openAuth}>
+        {authSession ? <LogOut size={18} /> : <LogIn size={18} />}
+        {authSession ? t('logout') : 'Log in / Sign up'}
+      </button>
       <div className="sidebar-foot"><span className="live-dot" /> {t('webOrder')}<span className="version">v1.0</span></div>
     </>
   );
@@ -492,6 +594,26 @@ function App() {
       {cartOpen && <div className="cart-sheet-scrim" onMouseDown={(event) => event.target === event.currentTarget && setCartOpen(false)}><div className="cart-sheet"><div className="sheet-heading"><h2>{t('yourOrder')}</h2><button className="icon-button" onClick={() => setCartOpen(false)} aria-label={t('close')}><X /></button></div><CartPanel cart={cartForVenue} totals={totals} venue={currentVenue} language={language} t={t} location={location} setLocation={setLocation} onQuantity={updateQuantity} onNote={(id, note) => updateCartItem(id, { note }, venueId)} onCheckout={() => { setCartOpen(false); startCheckout(); }} formError={formError} /></div></div>}
 
       {modal === 'qr-entry' && <Modal title={t('qrEntry')} onClose={() => setModal('')}><p className="modal-subtitle">{t('scanHelp')}</p><div className="qr-frame"><div className="qr-corners"><QrCode size={64} /></div><span>QR ENTRY</span></div><div className="qr-entry-actions"><button className="primary-button" onClick={continueFromQr}>{t('continueWebsite')} <ArrowRight size={16} /></button><button className="outline-button" onClick={requestAppDownload}>{t('downloadApp')} <Smartphone size={16} /></button></div>{qrAppStatus && <p className="qr-app-feedback" role="status">{qrAppStatus}</p>}</Modal>}
+
+      {modal === 'auth' && <Modal title={authMode === 'login' ? 'Log in to DineFlow' : 'Create your account'} onClose={() => { if (!authRequired) setModal(''); }}>
+        <p className="modal-subtitle">{authMode === 'login' ? 'Log in to place orders and share feedback.' : 'Create a customer account to place orders and share feedback.'}</p>
+        <div className="orders-tabs" role="tablist" aria-label="Account options">
+          <button type="button" className={authMode === 'login' ? 'tab-active' : ''} onClick={() => { setAuthMode('login'); setAuthError(''); }}>Log in</button>
+          <button type="button" className={authMode === 'register' ? 'tab-active' : ''} onClick={() => { setAuthMode('register'); setAuthError(''); }}>Sign up</button>
+        </div>
+        <form className="profile-fields" onSubmit={submitAuth}>
+          {authMode === 'register' && <>
+            <label>Name<input autoComplete="name" value={authName} onChange={(event) => setAuthName(event.target.value)} /></label>
+            <label>Phone (optional)<input type="tel" autoComplete="tel" value={authPhone} onChange={(event) => setAuthPhone(event.target.value)} /></label>
+          </>}
+          <label>Email address<input type="email" autoComplete="email" required value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} /></label>
+          <label>Password<input type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} required value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} /></label>
+          {authError && <p className="form-error" role="alert">{authError}</p>}
+          <button className="primary-button full-button" type="submit" disabled={authLoading}>
+            {authLoading ? 'Please wait…' : authMode === 'login' ? 'Log in' : 'Create account'}
+          </button>
+        </form>
+      </Modal>}
 
       {modal === 'checkout' && <Modal title={t('checkout')} onClose={() => { if (paymentState !== 'processing') setModal(''); }} wide><CheckoutModal venue={currentVenue} cart={paymentState === 'success' && checkoutOrder ? checkoutOrder.items : cartForVenue} totals={paymentState === 'success' && checkoutOrder ? checkoutOrder : totals} location={location} setLocation={setLocation} paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod} paymentPhone={paymentPhone} setPaymentPhone={setPaymentPhone} paymentEmail={paymentEmail} setPaymentEmail={setPaymentEmail} error={formError} paymentState={paymentState} onSubmit={submitPayment} onComplete={completeCheckout} t={t} language={language} /></Modal>}
 
