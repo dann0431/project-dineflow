@@ -1,18 +1,38 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
-const { Pool } = require('pg');
+const pool = require('./config/db');
+const authRoutes = require('./routes/auth');
+const orderRoutes = require('./routes/orders');
+const menuRoutes = require('./routes/menu');
+const kdsRoutes = require('./routes/kds');
+const adminRoutes = require('./routes/admin');
+const superAdminRoutes = require('./routes/superAdmin');
+const { notFound, errorHandler } = require('./middleware/error');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.use(cors());
 app.use(express.json());
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false },
-});
+const configuredOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+    if (
+      configuredOrigins.includes(origin) ||
+      /^https?:\/\/localhost(?::\d+)?$/i.test(origin) ||
+      /^https:\/\/([a-z0-9-]+\.)*vercel\.app$/i.test(origin)
+    ) {
+      return callback(null, true);
+    }
+    return callback(new Error('Origin not allowed by CORS'));
+  },
+}));
 
 const VENUE_VERIFICATION_STATUSES = ['pending', 'verified', 'rejected'];
 
@@ -349,6 +369,22 @@ app.post('/api/feedback', async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`DineFlow backend running on http://localhost:${PORT}`);
-});
+// Modular API routers
+app.use('/api/auth', authRoutes);
+app.use('/api/orders', orderRoutes);
+app.use('/api/menu', menuRoutes);
+app.use('/api/kds', kdsRoutes);
+app.use('/api/admin', adminRoutes);
+app.use('/api/super-admin', superAdminRoutes);
+app.use('/api/superAdmin', superAdminRoutes);
+
+app.use(notFound);
+app.use(errorHandler);
+
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`DineFlow backend running on http://localhost:${PORT}`);
+  });
+}
+
+module.exports = app;
