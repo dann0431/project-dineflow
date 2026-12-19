@@ -2,14 +2,14 @@ import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react
 import {
   ArrowRight, Bell, Check, CheckCircle2, ChefHat, ChevronDown,
   CircleHelp, Clock3, CreditCard, Facebook, Globe2, Heart, House, Instagram, MapPin, Menu as MenuIcon,
-  LogIn, LogOut, Minus, PackageCheck, Plus, QrCode, Search, Settings, ShoppingBag, ShoppingCart, Smartphone, Star,
+  LogIn, LogOut, Minus, PackageCheck, Plus, QrCode, Search, Settings, ShoppingBag, ShoppingCart, Star,
   Store, Twitter, UserRound, Utensils, X,
 } from 'lucide-react';
 import {
   addConfirmedOrder, addToCart, clearAuthSession, clearCart, foodCategories, getApiVenueId,
   getAuthSession, getSnapshot, getTotals,
   getVenueMenu, removeFromCart, requestVenueAction, saveProfile,
-  restApi, saveAuthSession, setCart, setMenuItems, setOrders, setVenueTables, setVenues, submitFeedback, subscribe, updateCartItem, updateOrder, venueTables, venues,
+  restApi, saveAuthSession, setCart, setMenuItems, setOrders, setVenues, submitFeedback, subscribe, updateCartItem, updateOrder, venues,
 } from './services/customerApi.js';
 import { getInitialLanguage, saveLanguage, translate } from './i18n/translations.js';
 
@@ -18,8 +18,9 @@ const navItems = [
   { key: 'orders', icon: ShoppingBag }, { key: 'contact', icon: CircleHelp }, { key: 'profile', icon: Settings },
 ];
 const categories = [{ id: 'all', labelKey: 'all' }, ...foodCategories];
-const formatMoney = (amount, language) => language === 'am' ? `${amount.toLocaleString()} ብር` : `ETB ${amount.toLocaleString()}`;
+const formatMoney = (amount) => `ETB ${Number(amount || 0).toLocaleString('en-ET', { maximumFractionDigits: 2 })}`;
 const orderSteps = ['SENT_TO_KITCHEN', 'PREPARING', 'READY', 'COMPLETED'];
+const HERO_IMAGE_FALLBACK = 'https://images.unsplash.com/photo-1763951719000-661d3d50d763?auto=format&fit=crop&w=1400&q=85';
 
 function Modal({ title, children, onClose, wide = false }) {
   useEffect(() => {
@@ -44,6 +45,7 @@ function Brand({ compact = false }) {
 function App() {
   const data = useSyncExternalStore(subscribe, getSnapshot);
   const [authSession, setAuthSession] = useState(getAuthSession);
+  const [heroImageFailed, setHeroImageFailed] = useState(false);
   const [authMode, setAuthMode] = useState('login');
   const [authName, setAuthName] = useState('');
   const [authPhone, setAuthPhone] = useState('');
@@ -54,6 +56,12 @@ function App() {
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [pendingAuthAction, setPendingAuthAction] = useState(null);
   const [language, setLanguage] = useState(getInitialLanguage);
+  const [dietaryFilter, setDietaryFilter] = useState('');
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState(false);
+  const [catalogRetry, setCatalogRetry] = useState(0);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState(false);
   const [venueId, setVenueId] = useState(() => {
     const query = new URLSearchParams(window.location.search);
     return query.get('venue') || '';
@@ -63,11 +71,7 @@ function App() {
   const [search, setSearch] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
-  const [modal, setModal] = useState(() => {
-    const query = new URLSearchParams(window.location.search);
-    return query.has('table') || query.has('room') ? 'qr-entry' : '';
-  });
-  const [qrAppStatus, setQrAppStatus] = useState('');
+  const [modal, setModal] = useState('');
   const [toast, setToast] = useState('');
   const [location, setLocation] = useState(() => {
     const query = new URLSearchParams(window.location.search);
@@ -96,30 +100,57 @@ function App() {
   const [contactFeedbackSent, setContactFeedbackSent] = useState(false);
   const [profileDraft, setProfileDraft] = useState(data.profile);
   const [profileMessage, setProfileMessage] = useState('');
-  const [appMessage, setAppMessage] = useState('');
-  const [menuNotice, setMenuNotice] = useState('');
 
   const t = (key) => translate(language, key);
   const isAmharic = language === 'am';
+  const sessionUser = authSession?.user || {};
+  const sessionName = [sessionUser.name, sessionUser.full_name]
+    .find((name) => typeof name === 'string' && name.trim())?.trim() || '';
+  const profileName = authSession?.token
+    ? sessionName || (data.profile.name !== 'Guest' ? data.profile.name : '') || sessionUser.email?.split('@')[0] || 'Guest'
+    : 'Guest';
+  const profileEmail = authSession?.token ? sessionUser.email || data.profile.email || '' : '';
   const currentVenue = venues.find((venue) => venue.id === venueId) || venues[0];
   const venueMenu = getVenueMenu(venueId);
+  const prepTimes = venueMenu.map((item) => Number(item.prepMins)).filter((minutes) => Number.isFinite(minutes) && minutes > 0);
+  const prepTimeLabel = prepTimes.length
+    ? `${Math.min(...prepTimes)}–${Math.max(...prepTimes)} ${t('minutes')}`
+    : t('madeFresh');
+  const heroPhoto = !heroImageFailed
+    ? venueMenu.find((item) => typeof item.image === 'string' && item.image.trim())?.image || HERO_IMAGE_FALLBACK
+    : '';
   const cartForVenue = data.cart.filter((item) => item.venueId === venueId);
   const cartCount = cartForVenue.reduce((sum, item) => sum + item.quantity, 0);
   const totals = getTotals(cartForVenue, currentVenue, location.orderType);
   const activeOrder = data.orders.find((order) => order.id === activeOrderId) || data.orders[0];
   const checkoutOrder = data.orders.find((order) => order.id === activeOrderId);
   const editingOrder = data.orders.find((order) => order.id === editOrderId);
+  const tableValue = String(location.tableNumber || '').trim().replace(/^table\s*/i, '');
+  const profileTableValue = String(location.tableNumber || sessionUser.table_number || sessionUser.tableNumber || sessionUser.table || authSession?.table_number || authSession?.tableNumber || '')
+    .trim().replace(/^table\s*/i, '');
+  const profileInitials = profileName.trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0)).join('').toUpperCase() || 'G';
+  const servingContext = location.orderType === 'ROOM_SERVICE' && location.roomNumber
+    ? `${t('room')} ${location.roomNumber}`
+    : location.orderType === 'DINE_IN' && tableValue
+      ? `${t('table')} ${/^\d+$/.test(tableValue) ? tableValue.padStart(2, '0') : tableValue}`
+      : location.orderType === 'DINE_IN' ? t('dineIn')
+        : location.orderType === 'ROOM_SERVICE' ? t('roomService') : t('takeaway');
   const currentItems = useMemo(() => venueMenu.filter((item) => {
     const matchesCategory = category === 'all' || item.category === category;
     const needle = search.toLocaleLowerCase();
     const matchesSearch = !needle || `${item.name} ${item.nameAm} ${item.description} ${item.ingredients}`.toLocaleLowerCase().includes(needle);
-    return matchesCategory && matchesSearch;
-  }), [venueMenu, category, search]);
+    const matchesDiet = !dietaryFilter || (dietaryFilter === 'fasting' ? item.isFasting : item.isVegan);
+    return matchesCategory && matchesSearch && matchesDiet;
+  }), [venueMenu, category, search, dietaryFilter]);
 
   useEffect(() => {
     document.documentElement.lang = language === 'am' ? 'am' : 'en';
     document.documentElement.classList.toggle('amharic-mode', language === 'am');
   }, [language]);
+
+  useEffect(() => {
+    setHeroImageFailed(false);
+  }, [venueId]);
 
   useEffect(() => {
     setAuthSession(getAuthSession());
@@ -134,32 +165,46 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([restApi.getVenues(), restApi.getMenu()]).then(([venueRows, items]) => {
-      if (!Array.isArray(venueRows) || !Array.isArray(items)) throw new Error('A live endpoint returned an unexpected response.');
+    setCatalogLoading(true);
+    setCatalogError(false);
+    Promise.allSettled([restApi.getVenues(), restApi.getMenu()]).then(([venuesResult, menuResult]) => {
       if (!active) return;
-      setVenues(venueRows);
-      setMenuItems(items);
-      const requestedVenue = new URLSearchParams(window.location.search).get('venue');
-      const nextVenueId = venueRows.some((venue) => String(venue.id) === requestedVenue)
-        ? requestedVenue : String(venueRows[0]?.id || '');
-      if (nextVenueId) setVenueId(nextVenueId);
-      setMenuNotice(venueRows.length && items.length ? '' : 'No live venues or menu items are available.');
-    }).catch((error) => {
-      if (active) setMenuNotice(`Live menu unavailable: ${error.message}`);
+      let failed = false;
+      if (venuesResult.status === 'fulfilled' && Array.isArray(venuesResult.value)) {
+        setVenues(venuesResult.value);
+        const requestedVenue = new URLSearchParams(window.location.search).get('venue');
+        const nextVenueId = venuesResult.value.some((venue) => String(venue.id) === requestedVenue)
+          ? requestedVenue : String(venuesResult.value[0]?.id || '');
+        setVenueId(nextVenueId);
+      } else failed = true;
+      if (menuResult.status === 'fulfilled' && Array.isArray(menuResult.value)) setMenuItems(menuResult.value);
+      else failed = true;
+      setCatalogError(failed);
+    }).catch(() => {
+      if (active) setCatalogError(true);
+    }).finally(() => {
+      if (active) setCatalogLoading(false);
     });
     return () => { active = false; };
-  }, []);
+  }, [catalogRetry]);
 
   useEffect(() => {
     let active = true;
-    if (!authSession?.token || !venueId) return undefined;
-    Promise.all([restApi.getCustomerOrders(), restApi.getTables(venueId)]).then(([orders, tables]) => {
+    if (!authSession?.token || !venueId) {
+      setOrdersLoading(false);
+      setOrdersError(false);
+      return undefined;
+    }
+    setOrdersLoading(true);
+    setOrdersError(false);
+    restApi.getCustomerOrders().then((rows) => {
       if (!active) return;
-      if (!Array.isArray(orders) || !Array.isArray(tables)) throw new Error('A live endpoint returned an unexpected response.');
-      setOrders(orders);
-      setVenueTables(tables);
-    }).catch((error) => {
-      if (active) setMenuNotice(`Could not load live orders or tables: ${error.message}`);
+      if (!Array.isArray(rows)) throw new Error('The orders response was not a list.');
+      setOrders(rows);
+    }).catch(() => {
+      if (active) setOrdersError(true);
+    }).finally(() => {
+      if (active) setOrdersLoading(false);
     });
     return () => { active = false; };
   }, [authSession?.token, venueId]);
@@ -175,6 +220,7 @@ function App() {
     clearCart();
     setVenueId(nextId);
     setCategory('all');
+    setDietaryFilter('');
     setActivePage('menu');
     setLocation((current) => ({ ...current, roomNumber: '', tableNumber: '' }));
     setToast(isAmharic ? 'ቦታ ተቀይሯል። የትዕዛዝ ቅርጫት ተጠርጓል።' : 'Venue changed. Your cart has been cleared.');
@@ -338,6 +384,12 @@ function App() {
       setFormError(t('requiredLocation'));
       return;
     }
+    const apiVenueId = getApiVenueId(currentVenue?.id);
+    if (!apiVenueId) {
+      setPaymentState('error');
+      setFormError(t('venueUnavailable'));
+      return;
+    }
     setPaymentState('processing');
     const status = 'PENDING';
     const identity = getCustomerIdentity();
@@ -345,7 +397,7 @@ function App() {
     let remoteOrder;
     try {
       remoteOrder = await restApi.createCustomerOrder({
-        venue_id: getApiVenueId(currentVenue.id),
+        venue_id: apiVenueId,
         table_number: location.orderType === 'ROOM_SERVICE'
           ? `Room ${location.roomNumber}`
           : location.orderType === 'TAKEAWAY' ? null : location.tableNumber || null,
@@ -388,22 +440,6 @@ function App() {
     setPaymentState('');
     setActivePage('orders');
     setToast(t('paymentSuccess'));
-  }
-
-  function openQrEntry() {
-    setQrAppStatus('');
-    setModal('qr-entry');
-  }
-
-  function requestAppDownload() {
-    const status = t('appStatus');
-    setQrAppStatus(status);
-    setAppMessage(status);
-  }
-
-  function continueFromQr() {
-    setModal('');
-    navigate('menu');
   }
 
   function beginEdit(order) {
@@ -470,10 +506,15 @@ function App() {
       return;
     }
     setFormError('');
+    const apiVenueId = getApiVenueId(order?.venueId);
+    if (!apiVenueId) {
+      setFormError(t('venueUnavailable'));
+      return;
+    }
     const identity = getCustomerIdentity();
     try {
       await restApi.createCustomerFeedback({
-        venue_id: getApiVenueId(order.venueId),
+        venue_id: apiVenueId,
         customer_name: identity.name || null,
         contact_info: identity.email || identity.phone || null,
         message: `Rating: ${feedbackRating}/5. ${feedbackComment}`.trim(),
@@ -491,10 +532,15 @@ function App() {
     const message = contactFeedback.trim();
     if (!message) return;
     setFormError('');
+    const apiVenueId = getApiVenueId(currentVenue?.id);
+    if (!apiVenueId) {
+      setFormError(t('venueUnavailable'));
+      return;
+    }
     const identity = getCustomerIdentity();
     try {
       await restApi.createCustomerFeedback({
-        venue_id: getApiVenueId(currentVenue.id),
+        venue_id: apiVenueId,
         customer_name: identity.name || null,
         contact_info: identity.email || identity.phone || null,
         message,
@@ -530,13 +576,25 @@ function App() {
       />
     );
   }
-  if (!currentVenue) return <main className="auth-gate"><p role="status">{menuNotice || 'Loading live venue data…'}</p></main>;
+  if (!currentVenue) {
+    return (
+      <main className="auth-gate">
+        <p role="status">{catalogError ? t('menuUnavailable') : catalogLoading ? t('loadingMenu') : t('noVenues')}</p>
+        {catalogError && <button className="primary-button" onClick={() => setCatalogRetry((value) => value + 1)}>{t('retryLoad')}</button>}
+      </main>
+    );
+  }
 
   const nav = (
     <>
       <div className="sidebar-profile">
-        <div className="avatar">{(data.profile.name || 'Guest').split(/\s+/).slice(0, 2).map((part) => part.charAt(0)).join('').toUpperCase()}</div>
-        <div><strong>{data.profile.name || 'Guest'}</strong><span>Flow member <span className="member-dot">●</span></span></div>
+        <div className="avatar">{profileInitials}</div>
+        <div className="sidebar-profile-copy">
+          <strong>{profileName}</strong>
+          {profileEmail && <span className="sidebar-profile-email">{profileEmail}</span>}
+          <span className="sidebar-member">{t('flowMember')} <span className="member-dot">●</span></span>
+          {profileTableValue && <span className="sidebar-table-badge">{t('table')} {/^\d+$/.test(profileTableValue) ? profileTableValue.padStart(2, '0') : profileTableValue}</span>}
+        </div>
       </div>
       <nav className="side-nav" aria-label="Main navigation">
         {navItems.map(({ key, icon: Icon }) => (
@@ -569,13 +627,17 @@ function App() {
         <header className="topbar">
           <button className="icon-button mobile-menu-button" onClick={() => setDrawerOpen(true)} aria-label="Open menu"><MenuIcon /></button>
           <div className="topbar-left">
-            <label className="topbar-venue-wrap"><Store size={16} /><select className="topbar-venue-select" value={venueId} onChange={(event) => chooseVenue(event.target.value)} aria-label={t('chooseVenue')}>
-              {venues.map((venue) => <option key={venue.id} value={venue.id} disabled={!venue.open}>{venue.name}{!venue.open ? ` — ${t('closed')}` : ''}</option>)}
-            </select><ChevronDown size={14} /></label>
-            <span className="crumb-slash">/</span><span>{t(activePage)}</span>
+            <div className="topbar-venue-details">
+              <label className="topbar-venue-wrap"><Store size={16} /><select className="topbar-venue-select" value={venueId} onChange={(event) => chooseVenue(event.target.value)} aria-label={t('chooseVenue')}>
+                {venues.map((venue) => <option key={venue.id} value={venue.id} disabled={!venue.open}>{venue.name}{!venue.open ? ` — ${t('closed')}` : ''}</option>)}
+              </select><ChevronDown size={14} /></label>
+              <small>{currentVenue.address || currentVenue.name}</small>
+            </div>
+            <span className={`venue-open-badge${currentVenue.open ? '' : ' venue-closed'}`}><span />{t(currentVenue.open ? 'open' : 'closed')}</span>
           </div>
+          <label className="search-field topbar-search-field"><Search size={17} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('search')} aria-label={t('search')} />{search && <button className="clear-search" onClick={() => setSearch('')} aria-label="Clear search"><X size={15} /></button>}</label>
           <div className="topbar-actions">
-            <button className="topbar-qr-button" onClick={openQrEntry} aria-label={t('qrEntry')}><QrCode size={16} /> {t('qrEntry')}</button>
+            <span className="topbar-context-badge"><QrCode size={15} /><span>{servingContext}</span><small>{t('qrShort')}</small></span>
             <button className="language-switch" onClick={() => changeLanguage(isAmharic ? 'en' : 'am')} aria-label="Switch language">
               <Globe2 size={16} /><span className={!isAmharic ? 'language-active' : ''}>EN</span><span className="language-divider">|</span><span className={isAmharic ? 'language-active' : ''}>አማ</span>
             </button>
@@ -588,47 +650,44 @@ function App() {
         {activePage === 'home' || activePage === 'menu' ? (
           <>
             <section className="hero-section">
+              {heroPhoto && <img className="hero-background-image" src={heroPhoto} alt="" onError={() => setHeroImageFailed(true)} />}
+              <div className="hero-background-scrim" aria-hidden="true" />
               <div className="hero-copy">
                 <div className="eyebrow"><span className="live-dot" /> {t('webOrder')}</div>
                 <h1>{t('greeting')}</h1>
                 <p>{t('subtitle')}</p>
-                <div className="hero-location"><MapPin size={15} />{currentVenue.address}<span className="hero-divider">·</span><span className="open-label">{currentVenue.hours}</span></div>
+                <div className="hero-meta">
+                  <span><MapPin size={15} />{currentVenue.address || currentVenue.name}</span>
+                  <span><QrCode size={14} />{servingContext}</span>
+                  <span><Star size={14} fill="currentColor" />{currentVenue.rating ? Number(currentVenue.rating).toFixed(1) : t('notRated')}</span>
+                  <span><Clock3 size={14} />{prepTimeLabel}</span>
+                </div>
+                <button className="hero-cta" onClick={() => navigate('menu')}>{t('exploreMenu')} <ArrowRight size={16} /></button>
               </div>
-              <div className="hero-actions">
-                <div className="hero-stats"><span><Star size={15} fill="currentColor" /> {currentVenue.rating}</span><span><Clock3 size={15} /> 20–30 min</span></div>
-              </div>
-              <div className="hero-art" aria-hidden="true"><div className="hero-art-ring" /><span className="hero-art-emoji">🍲</span><div className="hero-art-tag"><span>ETHIOPIAN</span><strong>Made with care</strong></div></div>
-            </section>
-
-            <section className="download-card">
-              <div className="download-icon"><Smartphone size={22} /></div>
-              <div className="download-copy"><strong>{t('appTitle')}</strong><span>{t('appText')}</span></div>
-              <div className="download-actions">
-                <button className="download-button" onClick={() => setAppMessage(t('appStatus'))}>{t('downloadAndroid')} <ArrowRight size={14} /></button>
-                <button className="download-button muted-download" onClick={() => setAppMessage(t('appStatus'))}>{t('downloadApple')} <ArrowRight size={14} /></button>
-              </div>
-              {appMessage && <span className="download-feedback" role="status">{appMessage}</span>}
+              <div className="hero-art-tag"><span>{t('ethiopianCuisine')}</span><strong>{t('madeWithCare')}</strong></div>
             </section>
 
             <div className="content-columns" id="food-menu">
               <section className="menu-column">
-                <div className="section-title-row">
-                  <div><span className="section-kicker">DISCOVER</span><h2>{t('menu')}</h2></div>
-                  <label className="venue-select-wrap" aria-label={t('chooseVenue')}>
-                    <Store size={16} />
-                    <select value={venueId} onChange={(event) => chooseVenue(event.target.value)} aria-label={t('chooseVenue')}>
-                      {venues.map((venue) => <option key={venue.id} value={venue.id} disabled={!venue.open}>{venue.name}{!venue.open ? ` — ${t('closed')}` : ''}</option>)}
-                    </select><ChevronDown size={15} />
-                  </label>
+                <div className="section-title-row menu-heading">
+                  <div><span className="section-kicker">{t('discover')}</span><h2>{t('menu')}</h2></div>
+                  <div className="menu-counts"><span>{foodCategories.length} {t('categories')}</span><span>{venueMenu.length} {t('items')}</span></div>
                 </div>
-                {menuNotice && <p className="form-error" role="status">{menuNotice}</p>}
-                <label className="search-field"><Search size={18} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('search')} aria-label={t('search')} />{search && <button className="clear-search" onClick={() => setSearch('')} aria-label="Clear search"><X size={15} /></button>}</label>
-                <div className="category-scroller" role="tablist" aria-label="Food categories">
-                  {categories.map((item) => <button key={item.id} role="tab" aria-selected={category === item.id} className={`category-pill${category === item.id ? ' selected' : ''}`} onClick={() => setCategory(item.id)}>{t(item.labelKey)}</button>)}
+                {catalogError && <div className="data-state data-state-error" role="status"><span>{t('menuUnavailable')}</span><button type="button" onClick={() => setCatalogRetry((value) => value + 1)}>{t('retryLoad')}</button></div>}
+                {!catalogError && catalogLoading && <div className="data-state" role="status">{t('loadingMenu')}</div>}
+                {!catalogError && !catalogLoading && !venueMenu.length && <div className="data-state" role="status">{t('emptyMenu')}</div>}
+                <div className="menu-filter-row">
+                  <div className="category-scroller" role="tablist" aria-label={t('categories')}>
+                    {categories.map((item) => <button key={item.id} role="tab" aria-selected={category === item.id} className={`category-pill${category === item.id ? ' selected' : ''}`} onClick={() => setCategory(item.id)}>{t(item.labelKey)}</button>)}
+                  </div>
+                  <div className="dietary-filter-row" aria-label={t('dietaryFilters')}>
+                    <button type="button" aria-pressed={dietaryFilter === 'fasting'} className={`dietary-toggle${dietaryFilter === 'fasting' ? ' selected' : ''}`} onClick={() => setDietaryFilter((value) => value === 'fasting' ? '' : 'fasting')}>{t('fasting')}</button>
+                    <button type="button" aria-pressed={dietaryFilter === 'vegan'} className={`dietary-toggle${dietaryFilter === 'vegan' ? ' selected' : ''}`} onClick={() => setDietaryFilter((value) => value === 'vegan' ? '' : 'vegan')}>{t('vegan')}</button>
+                  </div>
                 </div>
                 <div className="menu-grid">
-                  {currentItems.map((item) => <DishCard key={item.id} item={item} language={language} t={t} quantity={cartForVenue.find((line) => line.id === item.id)?.quantity || 0} onQuantity={(delta) => updateQuantity(item, delta)} onNote={(note) => updateCartItem(item.id, { note }, venueId)} />)}
-                  {!currentItems.length && <div className="empty-search"><Search size={25} /><strong>No dishes found</strong><span>Try a different search or category.</span></div>}
+                  {!catalogError && currentItems.map((item) => <DishCard key={item.id} item={item} language={language} t={t} quantity={cartForVenue.find((line) => line.id === item.id)?.quantity || 0} onQuantity={(delta) => updateQuantity(item, delta)} onNote={(note) => updateCartItem(item.id, { note }, venueId)} />)}
+                  {!catalogLoading && !catalogError && venueMenu.length > 0 && !currentItems.length && <div className="empty-search"><Search size={25} /><strong>{t('noDishesFound')}</strong><span>{t('adjustFilters')}</span></div>}
                 </div>
                 <div className="no-delivery-note"><MapPin size={15} />{t('noDelivery')}</div>
               </section>
@@ -638,7 +697,7 @@ function App() {
             </div>
           </>
         ) : activePage === 'orders' ? (
-          <OrdersPage orders={data.orders} venues={venues} t={t} language={language} activeOrder={activeOrder} onTrack={setActiveOrderId} onEdit={beginEdit} onCancel={(order) => { setFormError(''); setEditOrderId(order.id); setModal('cancel-order'); }} onReorder={reorder} onRequest={sendVenueRequest} rating={feedbackRating} setRating={setFeedbackRating} comment={feedbackComment} setComment={setFeedbackComment} onFeedback={sendFeedback} error={formError} />
+          <OrdersPage orders={data.orders} venues={venues} t={t} language={language} activeOrder={activeOrder} onTrack={setActiveOrderId} onEdit={beginEdit} onCancel={(order) => { setFormError(''); setEditOrderId(order.id); setModal('cancel-order'); }} onReorder={reorder} onRequest={sendVenueRequest} rating={feedbackRating} setRating={setFeedbackRating} comment={feedbackComment} setComment={setFeedbackComment} onFeedback={sendFeedback} error={formError} loading={ordersLoading} loadError={ordersError} />
         ) : activePage === 'restaurants' ? (
           <RestaurantsPage venues={venues} venueId={venueId} onChoose={chooseVenue} t={t} />
         ) : activePage === 'contact' ? (
@@ -666,8 +725,6 @@ function App() {
         ))}
       </nav>
       {cartOpen && <div className="cart-sheet-scrim" onMouseDown={(event) => event.target === event.currentTarget && setCartOpen(false)}><div className="cart-sheet"><div className="sheet-heading"><h2>{t('yourOrder')}</h2><button className="icon-button" onClick={() => setCartOpen(false)} aria-label={t('close')}><X /></button></div><CartPanel cart={cartForVenue} totals={totals} venue={currentVenue} language={language} t={t} location={location} setLocation={setLocation} onQuantity={updateQuantity} onNote={(id, note) => updateCartItem(id, { note }, venueId)} onCheckout={() => { setCartOpen(false); startCheckout(); }} formError={formError} /></div></div>}
-
-      {modal === 'qr-entry' && <Modal title={t('qrEntry')} onClose={() => setModal('')}><p className="modal-subtitle">{t('scanHelp')}</p><div className="qr-frame"><div className="qr-corners"><QrCode size={64} /></div><span>QR ENTRY</span></div><div className="qr-entry-actions"><button className="primary-button" onClick={continueFromQr}>{t('continueWebsite')} <ArrowRight size={16} /></button><button className="outline-button" onClick={requestAppDownload}>{t('downloadApp')} <Smartphone size={16} /></button></div>{qrAppStatus && <p className="qr-app-feedback" role="status">{qrAppStatus}</p>}</Modal>}
 
       {modal === 'checkout' && <Modal title={t('checkout')} onClose={() => { if (paymentState !== 'processing') setModal(''); }} wide><CheckoutModal venue={currentVenue} cart={paymentState === 'success' && checkoutOrder ? checkoutOrder.items : cartForVenue} totals={paymentState === 'success' && checkoutOrder ? checkoutOrder : totals} location={location} setLocation={setLocation} paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod} paymentPhone={paymentPhone} setPaymentPhone={setPaymentPhone} paymentEmail={paymentEmail} setPaymentEmail={setPaymentEmail} error={formError} paymentState={paymentState} onSubmit={submitPayment} onComplete={completeCheckout} t={t} language={language} /></Modal>}
 
@@ -741,13 +798,14 @@ function DishCard({ item, language, t, quantity, onQuantity, onNote }) {
       <div className="dish-photo-wrap">{imageSource ? <img src={imageSource} alt={item.name} className="dish-photo" loading="lazy" onError={() => {
         if (!usingFallbackImage && imageUrl && item.image && imageUrl !== item.image) setUsingFallbackImage(true);
         else setImageFailed(true);
-      }} /> : <div className="dish-photo-placeholder"><Utensils size={30} /></div>}<div className="dish-category-tag">{item.category.replace('-', ' ')}</div>{item.outOfStock && <span className="soldout-badge">{t('soldOut')} / አልቋል</span>}<button className="favorite-button" aria-label={`Save ${item.name} to favorites`}><Heart size={16} /></button></div>
-      <div className="dish-info"><div className="dish-title-row"><h3>{isAm ? item.nameAm : item.name}</h3><span className="dish-price">{formatMoney(item.price, language)}</span></div>
-        <p className="dish-description">{item.description}</p>
+      }} /> : <div className="dish-photo-placeholder"><Utensils size={30} /></div>}<div className="dish-category-tag">{t(item.category)}</div>{item.outOfStock && <span className="soldout-badge">{t('soldOut')}</span>}<button className="favorite-button" aria-label={`${t('save')} ${item.name}`}><Heart size={16} /></button></div>
+      <div className="dish-info"><div className="dish-title-row"><h3>{isAm ? item.nameAm : item.name}</h3><span className="dish-price">{formatMoney(item.price)}</span></div>
+        <p className="dish-description">{item.description || t('madeFresh')}</p>
         {item.allergies.length > 0 && <div className="allergy-list">{item.allergies.map((allergy) => <span key={allergy}>{allergy}</span>)}</div>}
-        <div className="dish-meta"><span><Clock3 size={13} /> {item.prepMins} min</span><span><ChefHat size={14} /> {item.station.replace('_', ' ')}</span></div>
+        <div className="dish-dietary-tags">{item.isFasting && <span>{t('fasting')}</span>}{item.isVegan && <span>{t('vegan')}</span>}</div>
+        <div className="dish-meta"><span><Clock3 size={13} /> {item.prepMins} {t('minutes')}</span><span className="dish-rating"><Star size={13} fill={item.rating ? 'currentColor' : 'none'} /> {item.rating ? Number(item.rating).toFixed(1) : t('notRated')}</span></div>
         {noteOpen && !item.outOfStock && <div className="dish-note-edit"><input autoFocus value={note} onChange={(event) => setNote(event.target.value)} onBlur={() => onNote(note)} placeholder={t('notes')} aria-label={t('notes')} /></div>}
-        <div className="dish-bottom"><button className="note-link" onClick={() => setNoteOpen(!noteOpen)}>{noteOpen ? '−' : '+'} {t('notes')}</button>{item.outOfStock ? <span className="disabled-label">{t('soldOut')}</span> : quantity > 0 ? <div className="quantity-control"><button onClick={() => onQuantity(-1)} aria-label={`Remove one ${item.name}`}><Minus size={14} /></button><span>{quantity}</span><button onClick={() => onQuantity(1)} aria-label={`Add one ${item.name}`}><Plus size={14} /></button></div> : <button className="add-button" onClick={() => onQuantity(1)} aria-label={`${t('add')}: ${item.name}`}><Plus size={19} /></button>}</div>
+        <div className="dish-bottom"><button className="note-link" onClick={() => setNoteOpen(!noteOpen)}>{noteOpen ? '−' : '+'} {t('notes')}</button>{item.outOfStock ? <span className="disabled-label">{t('soldOut')}</span> : quantity > 0 ? <div className="quantity-control"><button onClick={() => onQuantity(-1)} aria-label={`Remove one ${item.name}`}><Minus size={14} /></button><span>{quantity}</span><button onClick={() => onQuantity(1)} aria-label={`Add one ${item.name}`}><Plus size={14} /></button></div> : <button className="add-button" onClick={() => onQuantity(1)} aria-label={`${t('add')}: ${item.name}`}><Plus size={16} />{t('addShort')}</button>}</div>
       </div>
     </article>
   );
@@ -756,23 +814,38 @@ function DishCard({ item, language, t, quantity, onQuantity, onNote }) {
 function CartPanel({ cart, totals, venue, language, t, location, setLocation, onQuantity, onNote, onCheckout, formError }) {
   const roomOptionsId = useId();
   const orderType = location.orderType;
+  const vatPercent = Math.round((venue?.vatRate || 0) * 100);
+  const servicePercent = Math.round((venue?.serviceChargeRate || 0) * 100);
   const setType = (type) => setLocation((current) => ({ ...current, orderType: type, tableNumber: type === 'DINE_IN' ? current.tableNumber : '', roomNumber: type === 'ROOM_SERVICE' ? current.roomNumber : '' }));
+  const tableValue = String(location.tableNumber || '').trim().replace(/^table\s*/i, '');
+  const modeSummary = orderType === 'DINE_IN'
+    ? `${t('dineIn')} · ${location.tableNumber ? `${t('table')} ${/^\d+$/.test(tableValue) ? tableValue.padStart(2, '0') : tableValue}` : t('selectTable')}`
+    : orderType === 'ROOM_SERVICE'
+      ? `${t('roomService')} · ${location.roomNumber || t('selectRoom')}`
+      : t('takeaway');
   return (
     <div className="cart-panel">
-      <div className="cart-title"><div><span className="section-kicker">YOUR SELECTION</span><h2>{t('yourOrder')}</h2></div><span className="cart-items-count">{cart.reduce((sum, item) => sum + item.quantity, 0)} ITEMS</span></div>
-      {!cart.length ? <div className="cart-empty"><div className="empty-cart-icon"><ShoppingBag size={22} /></div><strong>{t('empty')}</strong><span>{t('browse')}</span></div> : <>
-        <div className="cart-lines">{cart.map((item) => <div className="cart-line" key={item.id}><div className="cart-line-image"><img src={item.image} alt="" /></div><div className="cart-line-details"><strong>{language === 'am' ? item.nameAm : item.name}</strong><span>{formatMoney(item.price * item.quantity, language)}</span><input value={item.note || ''} onChange={(event) => onNote(item.id, event.target.value)} placeholder={t('notes')} aria-label={`${t('notes')} for ${item.name}`} /></div><div className="quantity-control small-quantity"><button onClick={() => onQuantity(item, -1)} aria-label={`Remove ${item.name}`}><Minus size={13} /></button><span>{item.quantity}</span><button onClick={() => onQuantity(item, 1)} aria-label={`Add ${item.name}`}><Plus size={13} /></button></div></div>)}</div>
-        <div className="location-config"><div className="location-heading"><MapPin size={16} /><strong>{t('location')}</strong></div>
-          <div className="order-type-tabs">{[['DINE_IN', 'dineIn'], ...(venue.type === 'hotel' ? [['ROOM_SERVICE', 'roomService']] : []), ['TAKEAWAY', 'takeaway']].map(([value, key]) => <button key={value} className={orderType === value ? 'type-active' : ''} onClick={() => setType(value)}>{t(key)}</button>)}</div>
-          {orderType === 'DINE_IN' && <div className="location-fields"><label>{t('zone')}<select value={location.zone} onChange={(event) => setLocation((current) => ({ ...current, zone: event.target.value }))}><option value="">Select zone</option>{[...new Set(venueTables.filter((table) => table.type === 'table').map((table) => table.zone).filter(Boolean))].map((zone) => <option key={zone}>{zone}</option>)}</select></label><label>{t('table')}<select value={location.tableNumber} onChange={(event) => setLocation((current) => ({ ...current, tableNumber: event.target.value }))}><option value="">Select table</option>{venueTables.filter((table) => table.type === 'table').map((table) => <option key={table.id} value={table.name} disabled={table.occupied}>{table.name}{table.occupied ? ` · ${t('tableOccupied')}` : ''}</option>)}</select></label><label>{t('seat')}<input value={location.seatNumber} onChange={(event) => setLocation((current) => ({ ...current, seatNumber: event.target.value }))} placeholder="e.g. 2" /></label><label>{t('locationNote')}<input value={location.locationNote} onChange={(event) => setLocation((current) => ({ ...current, locationNote: event.target.value }))} /></label></div>}
-          {orderType === 'ROOM_SERVICE' && <div className="location-fields"><label>{t('room')}<input list={roomOptionsId} value={location.roomNumber} onChange={(event) => setLocation((current) => ({ ...current, roomNumber: event.target.value }))} placeholder="201–210" /><datalist id={roomOptionsId}>{Array.from({ length: 10 }, (_, index) => <option key={index} value={String(201 + index)} />)}</datalist></label><label>{t('locationNote')}<input value={location.locationNote} onChange={(event) => setLocation((current) => ({ ...current, locationNote: event.target.value }))} placeholder="e.g. Please knock" /></label></div>}
-          {orderType === 'TAKEAWAY' && <div className="location-fields two-fields"><label>{t('pickupTime')}<select value={location.pickupTime} onChange={(event) => setLocation((current) => ({ ...current, pickupTime: event.target.value }))}><option>As soon as possible</option><option>In 30 minutes</option><option>In 45 minutes</option><option>In 1 hour</option></select></label><label>{t('pickupReference')}<input value={location.pickupReference} onChange={(event) => setLocation((current) => ({ ...current, pickupReference: event.target.value }))} /></label><label>{t('pickupNote')}<input value={location.locationNote} onChange={(event) => setLocation((current) => ({ ...current, locationNote: event.target.value }))} /></label></div>}
-        </div>
-        <div className="cart-totals"><div><span>{t('subtotal')}</span><span>{formatMoney(totals.subtotal, language)}</span></div><div><span>{t('vat')}</span><span>{formatMoney(totals.vat, language)}</span></div>{totals.service > 0 && <div><span>{t('service')}</span><span>{formatMoney(totals.service, language)}</span></div>}<div className="grand-total"><strong>{t('total')}</strong><strong>{formatMoney(totals.total, language)}</strong></div></div>
-        {formError && <p className="form-error">{formError}</p>}
-        <button className="primary-button checkout-button" onClick={onCheckout}>{t('checkout')}<ArrowRight size={17} /></button>
-      </>}
-      <div className="secure-note"><span className="secure-dot" /> Secure checkout <span>·</span> 15% VAT included</div>
+      <div className="cart-title"><div><span className="section-kicker">{t('yourSelection')}</span><h2>{t('yourOrder')}</h2></div><span className="cart-items-count">{cart.reduce((sum, item) => sum + item.quantity, 0)} {t('items')}</span></div>
+      {!cart.length
+        ? <div className="cart-empty"><div className="empty-cart-icon"><ShoppingBag size={22} /></div><strong>{t('empty')}</strong><span>{t('browse')}</span></div>
+        : <div className="cart-lines">{cart.map((item) => <div className="cart-line" key={item.id}><div className="cart-line-image">{item.image && <img src={item.image} alt="" />}</div><div className="cart-line-details"><strong>{language === 'am' ? item.nameAm : item.name}</strong><span>{formatMoney(item.price * item.quantity)}</span><input value={item.note || ''} onChange={(event) => onNote(item.id, event.target.value)} placeholder={t('notes')} aria-label={`${t('notes')} for ${item.name}`} /></div><div className="quantity-control small-quantity"><button onClick={() => onQuantity(item, -1)} aria-label={`${t('remove')} ${item.name}`}><Minus size={13} /></button><span>{item.quantity}</span><button onClick={() => onQuantity(item, 1)} aria-label={`${t('add')} ${item.name}`}><Plus size={13} /></button></div></div>)}</div>}
+      <div className="location-config">
+        <div className="location-heading"><MapPin size={16} /><strong>{t('diningMode')}</strong></div>
+        <div className="order-mode-summary">{modeSummary}</div>
+        <div className="order-type-tabs">{[['DINE_IN', 'dineIn'], ...(venue.type === 'hotel' ? [['ROOM_SERVICE', 'roomService']] : []), ['TAKEAWAY', 'takeaway']].map(([value, key]) => <button key={value} className={orderType === value ? 'type-active' : ''} onClick={() => setType(value)}>{t(key)}</button>)}</div>
+        {orderType === 'DINE_IN' && <div className="location-fields"><label>{t('zone')}<input value={location.zone} onChange={(event) => setLocation((current) => ({ ...current, zone: event.target.value }))} placeholder={t('zoneA')} /></label><label>{t('table')}<input value={location.tableNumber} onChange={(event) => setLocation((current) => ({ ...current, tableNumber: event.target.value }))} placeholder="04" /></label><label>{t('seat')}<input value={location.seatNumber} onChange={(event) => setLocation((current) => ({ ...current, seatNumber: event.target.value }))} placeholder="e.g. 2" /></label><label>{t('locationNote')}<input value={location.locationNote} onChange={(event) => setLocation((current) => ({ ...current, locationNote: event.target.value }))} /></label></div>}
+        {orderType === 'ROOM_SERVICE' && <div className="location-fields"><label>{t('room')}<input list={roomOptionsId} value={location.roomNumber} onChange={(event) => setLocation((current) => ({ ...current, roomNumber: event.target.value }))} placeholder="201–210" /><datalist id={roomOptionsId}>{Array.from({ length: 10 }, (_, index) => <option key={index} value={String(201 + index)} />)}</datalist></label><label>{t('locationNote')}<input value={location.locationNote} onChange={(event) => setLocation((current) => ({ ...current, locationNote: event.target.value }))} placeholder="e.g. Please knock" /></label></div>}
+        {orderType === 'TAKEAWAY' && <div className="location-fields two-fields"><label>{t('pickupTime')}<select value={location.pickupTime} onChange={(event) => setLocation((current) => ({ ...current, pickupTime: event.target.value }))}><option>{t('asap')}</option><option>{t('in30Minutes')}</option><option>{t('in45Minutes')}</option><option>{t('inOneHour')}</option></select></label><label>{t('pickupReference')}<input value={location.pickupReference} onChange={(event) => setLocation((current) => ({ ...current, pickupReference: event.target.value }))} /></label><label>{t('pickupNote')}<input value={location.locationNote} onChange={(event) => setLocation((current) => ({ ...current, locationNote: event.target.value }))} /></label></div>}
+      </div>
+      <div className="cart-totals">
+        <div><span>{t('subtotal')}</span><span>{formatMoney(totals.subtotal)}</span></div>
+        <div><span>{t('vat')} ({vatPercent}%)</span><span>{formatMoney(totals.vat)}</span></div>
+        {venue.serviceCharge && <div><span>{t('service')} ({servicePercent}%)</span><span>{formatMoney(totals.service)}</span></div>}
+        <div className="grand-total"><strong>{t('total')}</strong><strong>{formatMoney(totals.total)}</strong></div>
+      </div>
+      {formError && <p className="form-error">{formError}</p>}
+      <button className="primary-button checkout-button" onClick={onCheckout} disabled={!cart.length}>{t('placeOrder')}<ArrowRight size={17} /></button>
+      <div className="secure-note"><span className="secure-dot" />{t('taxesIncluded')}</div>
     </div>
   );
 }
@@ -785,7 +858,7 @@ function CheckoutModal({ venue, cart, totals, location, setLocation, paymentMeth
       {paymentState === 'success' ? <div className="payment-success"><div className="success-check"><Check size={30} /></div><span className="section-kicker">ORDER CONFIRMED</span><h3>{t('orderSent')}</h3><p>{error ? 'Order saved locally; server sync needs attention.' : t('paymentSuccess')}</p>{error && <p className="form-error" role="alert">{error}</p>}<div className="success-summary"><span>{cart.reduce((sum, item) => sum + item.quantity, 0)} items · {venue.name}</span><strong>{formatMoney(totals.total, language)}</strong></div><button className="primary-button full-button" onClick={onComplete}>{t('currentOrder')} <ArrowRight size={17} /></button></div> : <>
         <div className="checkout-summary"><div className="checkout-items">{cart.map((item) => <div key={item.id}><span>{item.quantity} × {language === 'am' ? item.nameAm : item.name}</span><strong>{formatMoney(item.quantity * item.price, language)}</strong></div>)}</div><div className="checkout-total"><span>{t('total')}</span><strong>{formatMoney(totals.total, language)}</strong></div></div>
         <div className="checkout-detail-columns">
-          <div className="checkout-column"><h3><MapPin size={17} /> {t('location')}</h3><div className="checkout-location-summary">{location.orderType === 'DINE_IN' ? `${location.zone} · Table ${location.tableNumber || '—'}${location.seatNumber ? ` · Seat ${location.seatNumber}` : ''}${location.locationNote ? ` · ${location.locationNote}` : ''}` : location.orderType === 'ROOM_SERVICE' ? `Room ${location.roomNumber || '—'}${location.locationNote ? ` · ${location.locationNote}` : ''}` : `Takeaway · ${location.pickupTime} · ${location.pickupReference}${location.locationNote ? ` · ${location.locationNote}` : ''}`}</div>{location.orderType === 'DINE_IN' && <label className="checkout-select-label">{t('table')}<select value={location.tableNumber} onChange={(event) => setLocation((current) => ({ ...current, tableNumber: event.target.value }))}><option value="">Select table</option>{venueTables.filter((table) => table.type === 'table').map((table) => <option value={table.name} disabled={table.occupied} key={table.id}>{table.name}{table.occupied ? ` · ${t('tableOccupied')}` : ''}</option>)}</select></label>}{location.orderType === 'ROOM_SERVICE' && <label className="checkout-select-label">{t('room')}<select value={location.roomNumber} onChange={(event) => setLocation((current) => ({ ...current, roomNumber: event.target.value }))}><option value="">Select room</option>{venueTables.filter((table) => table.type === 'room').map((table) => <option key={table.id} value={table.name} disabled={table.occupied}>{table.name}</option>)}</select></label>}</div>
+          <div className="checkout-column"><h3><MapPin size={17} /> {t('location')}</h3><div className="checkout-location-summary">{location.orderType === 'DINE_IN' ? `${location.zone} · Table ${location.tableNumber || '—'}${location.seatNumber ? ` · Seat ${location.seatNumber}` : ''}${location.locationNote ? ` · ${location.locationNote}` : ''}` : location.orderType === 'ROOM_SERVICE' ? `Room ${location.roomNumber || '—'}${location.locationNote ? ` · ${location.locationNote}` : ''}` : `Takeaway · ${location.pickupTime} · ${location.pickupReference}${location.locationNote ? ` · ${location.locationNote}` : ''}`}</div>{location.orderType === 'DINE_IN' && <label className="checkout-select-label">{t('table')}<input value={location.tableNumber} onChange={(event) => setLocation((current) => ({ ...current, tableNumber: event.target.value }))} placeholder="04" /></label>}{location.orderType === 'ROOM_SERVICE' && <label className="checkout-select-label">{t('room')}<input value={location.roomNumber} onChange={(event) => setLocation((current) => ({ ...current, roomNumber: event.target.value }))} placeholder="201–210" /></label>}</div>
           <div className="checkout-column"><h3><CreditCard size={17} /> {t('payment')}</h3><div className="payment-methods">{[['TELEBIRR', 'telebirr', '☎'], ['CHAPA', 'chapa', '↗'], ['SCAN_QR', 'scanQr', '▦'], ['PAY_AT_VENUE', location.orderType === 'DINE_IN' ? 'payAtTable' : location.orderType === 'ROOM_SERVICE' ? 'payAtRoom' : 'payAtCounter', '◉']].map(([value, key, icon]) => <button key={value} className={`payment-option${paymentMethod === value ? ' payment-selected' : ''}`} onClick={() => setPaymentMethod(value)}><span className="payment-icon">{icon}</span>{t(key)}<span className="radio-indicator" /></button>)}</div>
             {paymentMethod === 'TELEBIRR' && <label className="checkout-select-label">{t('paymentPhone')}<input type="tel" inputMode="numeric" value={paymentPhone} onChange={(event) => setPaymentPhone(event.target.value)} placeholder="09XXXXXXXX" /></label>}
             {paymentMethod === 'CHAPA' && <label className="checkout-select-label">{t('email')}<input type="email" value={paymentEmail} onChange={(event) => setPaymentEmail(event.target.value)} placeholder="you@example.com" /></label>}
@@ -802,7 +875,7 @@ function CheckoutModal({ venue, cart, totals, location, setLocation, paymentMeth
   );
 }
 
-function OrdersPage({ orders, venues: venueList, t, language, activeOrder, onTrack, onEdit, onCancel, onReorder, onRequest, rating, setRating, comment, setComment, onFeedback, error }) {
+function OrdersPage({ orders, venues: venueList, t, language, activeOrder, onTrack, onEdit, onCancel, onReorder, onRequest, rating, setRating, comment, setComment, onFeedback, error, loading, loadError }) {
   const [tab, setTab] = useState('active');
   const visibleOrders = tab === 'active' ? orders.filter((order) => !['COMPLETED', 'CANCELLED'].includes(order.status)) : orders.filter((order) => ['COMPLETED', 'CANCELLED'].includes(order.status));
   const steps = [{ state: 'SENT_TO_KITCHEN', label: t('received') }, { state: 'PREPARING', label: t('preparing') }, { state: 'READY', label: t('ready') }, { state: 'COMPLETED', label: t('served') }];
@@ -810,7 +883,8 @@ function OrdersPage({ orders, venues: venueList, t, language, activeOrder, onTra
   return (
     <section className="page-section orders-page"><div className="page-heading"><span className="section-kicker">YOUR DINEFLOW</span><h1>{t('orders')}</h1><p>Keep an eye on every delicious moment.</p></div>
       <div className="orders-tabs"><button className={tab === 'active' ? 'tab-active' : ''} onClick={() => setTab('active')}>Active orders</button><button className={tab === 'past' ? 'tab-active' : ''} onClick={() => setTab('past')}>{t('pastOrders')}</button></div>
-      {!visibleOrders.length ? <div className="orders-empty"><PackageCheck size={31} /><strong>{t('noOrders')}</strong><span>Once you place an order, we’ll keep it right here.</span></div> : <div className="orders-layout">
+      {loadError && <div className="data-state data-state-error" role="status">{t('ordersUnavailable')}</div>}
+      {loading ? <div className="data-state" role="status">{t('syncingOrders')}</div> : !visibleOrders.length ? <div className="orders-empty"><PackageCheck size={31} /><strong>{t('noOrders')}</strong><span>Once you place an order, we’ll keep it right here.</span></div> : <div className="orders-layout">
         <div className="orders-list">{visibleOrders.map((order) => <button key={order.id} className={`order-list-card${activeOrder?.id === order.id ? ' order-selected' : ''}`} onClick={() => onTrack(order.id)}><div className="order-card-top"><span className={`order-status status-${order.status.toLowerCase()}`}>{order.status.replaceAll('_', ' ')}</span><span>{new Date(order.createdAt).toLocaleDateString()}</span></div><strong>{venueList.find((venue) => venue.id === order.venueId)?.name}</strong><span>{order.items.reduce((sum, item) => sum + item.quantity, 0)} items · {formatMoney(order.total, language)}</span><span className="order-card-id">{order.id}</span></button>)}</div>
         {activeOrder && <article className="order-detail-card"><div className="order-detail-head"><div><span className="section-kicker">{activeOrder.id}</span><h2>{venueList.find((venue) => venue.id === activeOrder.venueId)?.name}</h2></div><span className={`order-status status-${activeOrder.status.toLowerCase()}`}>{activeOrder.status.replaceAll('_', ' ')}</span></div>
           {activeOrder.status !== 'CANCELLED' ? <div className="order-progress">{steps.map((step, index) => <div key={step.state} className={`progress-step${index <= activeProgress ? ' progress-done' : ''}`}><span className="progress-circle">{index < activeProgress ? <Check size={14} /> : index + 1}</span><span>{step.label}</span></div>)}</div> : <div className="cancelled-banner"><X size={17} /> Order cancelled {activeOrder.refundStatus === 'REFUND_INITIATED' && '· Refund initiated'}</div>}
@@ -833,7 +907,7 @@ function locationDescription(location) {
 }
 
 function RestaurantsPage({ venues: venueList, venueId, onChoose, t }) {
-  return <section className="page-section"><div className="page-heading"><span className="section-kicker">FIND YOUR TABLE</span><h1>{t('restaurants')}</h1><p>Choose your next dining destination.</p></div><div className="restaurant-grid">{venueList.map((venue, index) => <article key={venue.id} className={`restaurant-card restaurant-card-${index}`}><div className="restaurant-art"><span>{venue.type === 'hotel' ? '✦' : '✳'}</span><small>{venue.type === 'hotel' ? 'HOTEL DINING' : 'NEIGHBORHOOD FAVORITE'}</small></div><div className="restaurant-card-content"><div className="restaurant-name-row"><h2>{venue.name}</h2><span className={venue.open ? 'open-pill' : 'closed-pill'}>{venue.open ? 'OPEN' : 'CLOSED'}</span></div><p><MapPin size={15} /> {venue.address}</p><div className="restaurant-meta"><span><Star size={14} fill="currentColor" /> {venue.rating}</span><span><Clock3 size={14} /> {venue.hours}</span></div><button className="primary-button full-button" disabled={!venue.open} onClick={() => onChoose(venue.id)}>{venue.id === venueId ? 'Currently selected' : venue.open ? 'Explore menu' : t('closed')} <ArrowRight size={16} /></button></div></article>)}</div></section>;
+  return <section className="page-section"><div className="page-heading"><span className="section-kicker">{t('findYourTable')}</span><h1>{t('restaurants')}</h1><p>{t('chooseDestination')}</p></div><div className="restaurant-grid">{venueList.map((venue, index) => <article key={venue.id} className={`restaurant-card restaurant-card-${index}`}><div className="restaurant-art"><span>{venue.type === 'hotel' ? '✦' : '✳'}</span><small>{venue.type === 'hotel' ? t('hotelDining') : t('neighborhoodFavorite')}</small></div><div className="restaurant-card-content"><div className="restaurant-name-row"><h2>{venue.name}</h2><span className={venue.open ? 'open-pill' : 'closed-pill'}>{t(venue.open ? 'open' : 'closed')}</span></div><p><MapPin size={15} /> {venue.address}</p><div className="restaurant-meta"><span><Star size={14} fill={venue.rating ? 'currentColor' : 'none'} /> {venue.rating ? Number(venue.rating).toFixed(1) : t('notRated')}</span><span><Clock3 size={14} /> {venue.hours || t('hoursUnavailable')}</span></div><button className="primary-button full-button" disabled={!venue.open} onClick={() => onChoose(venue.id)}>{venue.id === venueId ? t('currentlySelected') : venue.open ? t('exploreMenu') : t('closed')} <ArrowRight size={16} /></button></div></article>)}</div></section>;
 }
 
 function ContactPage({ title, copy, icon, feedback, setFeedback, sent, setSent, error, onSubmit }) {
