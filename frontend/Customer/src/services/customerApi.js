@@ -10,6 +10,8 @@ export const foodCategories = [
 ]
 export const venues = []
 export const menuItems = []
+export const occupiedTables = []
+export const venueTables = []
 
 let state = {
   cart: [],
@@ -42,7 +44,7 @@ export function setVenues(rows) {
     serviceCharge: Number(row.service_charge_rate || 0) > 0,
     vatRate: Number(row.tax_rate || 0) / 100,
     serviceChargeRate: Number(row.service_charge_rate || 0) / 100,
-    rating: Number(row.rating) > 0 ? Number(row.rating) : null,
+    rating: null,
     hours: '',
   })))
   emit()
@@ -51,12 +53,6 @@ export function setVenues(rows) {
 const categoryIds = {
   traditional: 'traditional', grill: 'grill', main: 'mains', mains: 'mains',
   drink: 'drinks', drinks: 'drinks', dessert: 'desserts', desserts: 'desserts',
-}
-const isEnabledFlag = (value) => value === true || value === 1 || ['true', 'yes', '1'].includes(String(value).toLowerCase())
-const normalizeDietaryTags = (row) => {
-  const rawTags = row.dietary_tags ?? row.dietaryTags ?? row.tags
-  const tags = Array.isArray(rawTags) ? rawTags : typeof rawTags === 'string' ? rawTags.split(/[,\s]+/) : []
-  return tags.map((tag) => String(tag).trim().toLowerCase()).filter(Boolean)
 }
 export function setMenuItems(rows) {
   menuItems.splice(0, menuItems.length, ...rows.map((row) => ({
@@ -69,10 +65,7 @@ export function setMenuItems(rows) {
     ingredients: '',
     price: Number(row.price_etb),
     prepMins: Number(row.prep_mins || 15),
-    rating: Number(row.rating) > 0 ? Number(row.rating) : null,
-    isFasting: isEnabledFlag(row.is_fasting ?? row.isFasting) || isEnabledFlag(row.fasting) || normalizeDietaryTags(row).includes('fasting'),
-    isVegan: isEnabledFlag(row.is_vegan ?? row.isVegan) || isEnabledFlag(row.vegan) || normalizeDietaryTags(row).includes('vegan'),
-    allergies: Array.isArray(row.allergies) ? row.allergies : [],
+    allergies: [],
     station: String(row.station || 'Hot kitchen').toUpperCase().replace(/[\s-]+/g, '_'),
     image: row.image_url || '',
     image_url: row.image_url || '',
@@ -80,6 +73,12 @@ export function setMenuItems(rows) {
   })))
   emit()
 }
+export function setVenueTables(rows) {
+  venueTables.splice(0, venueTables.length, ...rows)
+  occupiedTables.splice(0, occupiedTables.length, ...rows.filter((row) => row.occupied).map((row) => String(row.name).replace(/^Table\s*/i, '').padStart(2, '0')))
+  emit()
+}
+
 export function setOrders(rows) {
   const status = { waiting_payment: 'SENT_TO_KITCHEN', queued: 'SENT_TO_KITCHEN', preparing: 'PREPARING', ready: 'READY', completed: 'COMPLETED', cancelled: 'CANCELLED' }
   commit((current) => ({
@@ -128,10 +127,8 @@ export function saveAuthSession(session) {
 }
 export function clearAuthSession() { window.localStorage.removeItem(AUTH_STORAGE_KEY) }
 export function getApiVenueId(venueId) {
-  const value = typeof venueId === 'string' ? venueId.trim() : venueId
-  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) return null
-  const parsed = Number(value)
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
+  const parsed = Number(venueId)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
 }
 export function getVenueMenu(venueId) {
   return menuItems.filter((item) => item.venueId === String(venueId))
@@ -211,6 +208,7 @@ export const restApi = {
   registerCustomer: (payload) => apiRequest('/api/auth/register', { method: 'POST', body: payload }),
   getVenues: () => apiRequest('/api/venues'),
   getMenu: () => apiRequest('/api/menu'),
+  getTables: (venueId) => request(`/api/tables?venue_id=${encodeURIComponent(venueId)}`),
   getCustomerOrders: () => request('/api/orders/my'),
   createCustomerOrder: (payload) => request('/api/orders', { method: 'POST', body: payload }),
   modifyCustomerOrder: (orderId, payload) => request(`/api/orders/${encodeURIComponent(orderId)}/customer`, { method: 'PATCH', body: payload }),
