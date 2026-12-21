@@ -13,6 +13,8 @@ router.post('/customer/register', c.register);
 router.post('/customer/login', c.customerLogin);
 router.post('/admin/login', c.adminLogin);
 router.post('/super-admin/login', c.superAdminLogin);
+router.post('/forgot-password', c.forgotPassword);
+router.post('/reset-password', c.resetPassword);
 router.post('/kds/login', c.kdsLogin);
 router.post('/kds/pin', c.kdsLogin);
 router.get('/me', requireAuth, c.me);

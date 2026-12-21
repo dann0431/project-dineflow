@@ -3,6 +3,9 @@ import { API_BASE_URL, apiRequest } from '../api.js'
 export const API_ENDPOINTS = [
   { method: 'GET', name: 'Orders', path: '/api/orders' },
   { method: 'PATCH', name: 'Kitchen status', path: '/api/orders/:id' },
+  { method: 'GET', name: 'My shift attendance', path: '/api/kds/attendance' },
+  { method: 'POST', name: 'Shift check-in', path: '/api/kds/attendance/check-in' },
+  { method: 'POST', name: 'Shift check-out', path: '/api/kds/attendance/check-out' },
 ]
 export const STATIONS = ['Hot kitchen', 'Grill', 'Cold & Bar', 'Bakery & Injera']
 export let SHIFT_SCHEDULE = []
@@ -14,6 +17,7 @@ let state = {
   preferences: { sound: true, compact: false, language: 'en' },
   activeShiftId: '',
   shiftAssignments: {},
+  attendance: { records: [], active: null },
   handoverNotes: '',
   connectionStatus: 'ONLINE',
   pendingSync: [],
@@ -55,6 +59,20 @@ export function setShifts(rows) {
 }
 export function fetchShifts(venueId) {
   return apiRequest(`/api/shifts?venue_id=${encodeURIComponent(venueId)}`)
+}
+export function fetchAttendance() {
+  return apiRequest('/api/kds/attendance')
+}
+export function setAttendance(value) {
+  if (!value || !Array.isArray(value.records)) throw new Error('The attendance endpoint returned an unexpected response.')
+  state.attendance = { records: value.records, active: value.active || null }
+  emit()
+}
+export function checkIn() {
+  return apiRequest('/api/kds/attendance/check-in', { method: 'POST', body: {} })
+}
+export function checkOut() {
+  return apiRequest('/api/kds/attendance/check-out', { method: 'POST', body: {} })
 }
 
 export async function fetchOrders() {

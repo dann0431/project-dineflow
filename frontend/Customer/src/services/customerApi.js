@@ -206,6 +206,8 @@ const request = (path, options = {}) => apiRequest(path, { ...options, token: ge
 export const restApi = {
   loginCustomer: (payload) => apiRequest('/api/auth/login', { method: 'POST', body: payload }),
   registerCustomer: (payload) => apiRequest('/api/auth/register', { method: 'POST', body: payload }),
+  requestPasswordReset: (payload) => apiRequest('/api/auth/forgot-password', { method: 'POST', body: payload }),
+  resetCustomerPassword: (payload) => apiRequest('/api/auth/reset-password', { method: 'POST', body: payload }),
   getVenues: () => apiRequest('/api/venues'),
   getMenu: () => apiRequest('/api/menu'),
   getTables: (venueId) => request(`/api/tables?venue_id=${encodeURIComponent(venueId)}`),

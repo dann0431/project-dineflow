@@ -49,7 +49,9 @@ function App() {
   const [authPhone, setAuthPhone] = useState('');
   const [authEmail, setAuthEmail] = useState(() => data.profile.email || '');
   const [authPassword, setAuthPassword] = useState('');
+  const [authResetCode, setAuthResetCode] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authMessage, setAuthMessage] = useState('');
   const [authLoading, setAuthLoading] = useState(true);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [pendingAuthAction, setPendingAuthAction] = useState(null);
@@ -247,17 +249,72 @@ function App() {
   function openAuth() {
     setAuthMode('login');
     setAuthError('');
+    setAuthMessage('');
     setAuthPassword('');
+    setAuthResetCode('');
     setDrawerOpen(false);
   }
 
   async function submitAuth(event) {
     event.preventDefault();
+    setAuthError('');
+    setAuthMessage('');
+    const email = authEmail.trim().toLowerCase();
+
+    if (authMode === 'forgot') {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        setAuthError('Enter a valid email address.');
+        return;
+      }
+      setAuthSubmitting(true);
+      try {
+        const response = await restApi.requestPasswordReset({ email });
+        setAuthMode('reset');
+        setAuthMessage(response?.message || 'If a customer account exists for that email, a reset code has been sent.');
+      } catch (error) {
+        setAuthError(error.message || 'Could not request a password reset.');
+      } finally {
+        setAuthSubmitting(false);
+      }
+      return;
+    }
+
+    if (authMode === 'reset') {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        setAuthError('Enter a valid email address.');
+        return;
+      }
+      if (!/^\d{6}$/.test(authResetCode.trim())) {
+        setAuthError('Enter the 6-digit reset code from your email.');
+        return;
+      }
+      if (authPassword.trim().length < 4) {
+        setAuthError('Password must be at least 4 characters long.');
+        return;
+      }
+      setAuthSubmitting(true);
+      try {
+        const response = await restApi.resetCustomerPassword({
+          email,
+          code: authResetCode.trim(),
+          password: authPassword,
+        });
+        setAuthMode('login');
+        setAuthResetCode('');
+        setAuthPassword('');
+        setAuthMessage(response?.message || 'Password reset successfully. Log in with your new password.');
+      } catch (error) {
+        setAuthError(error.message || 'Could not reset your password.');
+      } finally {
+        setAuthSubmitting(false);
+      }
+      return;
+    }
+
     if (authPassword.trim().length < 4) {
       setAuthError('ፓስወርድ ከ4 ቁምፊ በታች አይቻልም');
       return;
     }
-    setAuthError('');
     setAuthSubmitting(true);
     try {
       const identifier = authEmail.trim();
@@ -519,13 +576,18 @@ function App() {
         password={authPassword}
         setPassword={setAuthPassword}
         error={authError}
+        message={authMessage}
+        resetCode={authResetCode}
+        setResetCode={setAuthResetCode}
         loading={authLoading}
         submitting={authSubmitting}
         onSubmit={submitAuth}
         onModeChange={(mode) => {
           setAuthMode(mode);
           setAuthError('');
+          setAuthMessage('');
           setAuthPassword('');
+          setAuthResetCode('');
         }}
       />
     );
@@ -681,15 +743,15 @@ function App() {
 
 function AuthGate({
   mode, name, setName, phone, setPhone, identifier, setIdentifier, password, setPassword,
-  error, loading, submitting, onSubmit, onModeChange,
+  error, message, resetCode, setResetCode, loading, submitting, onSubmit, onModeChange,
 }) {
   return (
     <main className="modal-backdrop" style={{ zIndex: 200, background: 'rgba(6,18,40,.98)', backdropFilter: 'none' }}>
       <section className="modal-card" aria-labelledby="auth-gate-title">
         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 24 }}><Brand /></div>
-        <div className="modal-heading"><h2 id="auth-gate-title">{mode === 'login' ? 'Log in to DineFlow' : 'Create your DineFlow account'}</h2></div>
+        <div className="modal-heading"><h2 id="auth-gate-title">{mode === 'login' ? 'Log in to DineFlow' : mode === 'register' ? 'Create your DineFlow account' : mode === 'forgot' ? 'Reset your password' : 'Enter your reset code'}</h2></div>
         <p className="modal-subtitle">
-          {mode === 'login' ? 'Enter your email or phone number to start' : 'Create an account with your name, email, and password'}
+          {mode === 'login' ? 'Enter your email or phone number to start' : mode === 'register' ? 'Create an account with your name, email, and password' : mode === 'forgot' ? 'Enter your customer account email to request a reset code' : 'Enter the code sent to your email and choose a new password'}
         </p>
         {loading ? <p className="modal-subtitle" role="status">Checking your account…</p> : (
           <form className="profile-fields" noValidate onSubmit={onSubmit}>
@@ -701,15 +763,19 @@ function AuthGate({
               </>
             )}
             {mode === 'login' && <label>Email or phone number<input autoComplete="username" autoFocus required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>}
-            <label>Password<input type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+            {(mode === 'forgot' || mode === 'reset') && <label>Email address<input type="email" autoComplete="email" required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>}
+            {mode === 'reset' && <label>6-digit reset code<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} required value={resetCode} onChange={(event) => setResetCode(event.target.value.replace(/\D/g, '').slice(0, 6))} /></label>}
+            {(mode === 'login' || mode === 'register' || mode === 'reset') && <label>{mode === 'reset' ? 'New password' : 'Password'}<input type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} /></label>}
+            {mode === 'login' && <button type="button" className="note-link" onClick={() => onModeChange('forgot')}>Forgot password?</button>}
+            {message && <p className="profile-saved" role="status">{message}</p>}
             {error && <p className="form-error" role="alert">{error}</p>}
             <button className="primary-button full-button" type="submit" disabled={submitting}>
-              {submitting ? 'Please wait…' : mode === 'login' ? 'Log in' : 'Sign up'}
+              {submitting ? 'Please wait…' : mode === 'login' ? 'Log in' : mode === 'register' ? 'Sign up' : mode === 'forgot' ? 'Send reset code' : 'Reset password'}
             </button>
           </form>
         )}
         <p className="modal-subtitle" style={{ textAlign: 'center', marginTop: 18, marginBottom: 0 }}>
-          {mode === 'login' ? 'New to DineFlow?' : 'Already have an account?'}
+          {mode === 'login' ? 'New to DineFlow?' : mode === 'register' ? 'Already have an account?' : 'Return to your account?'}
           <button
             type="button"
             className="note-link"

@@ -10,9 +10,9 @@ import translations from './i18n/translations.js';
 import { apiRequest, clearSession, getSession, saveSession } from './api.js';
 import {
   acknowledgeOrderUpdate, addTestOrder, API_ENDPOINTS, confirmServed, getActiveDishCounts,
-  activateShift, fetchShifts, getApiBaseUrl, getOrderSla, getState, listVenues,
+  activateShift, checkIn, checkOut, fetchAttendance, fetchShifts, getApiBaseUrl, getOrderSla, getState, listVenues,
   markInventoryRead, markReady, recallLast, setHandoverNotes, setPreference,
-  setShiftAssignment, setVenue, SHIFT_SCHEDULE, simulateOrderCancellation,
+  setAttendance, setShiftAssignment, setVenue, SHIFT_SCHEDULE, simulateOrderCancellation,
   simulateOrderModification, startConnectionMonitor, startOrderClock, STATIONS,
   startPreparing, subscribe, toggleInventoryOut, toggleItem, fetchOrders,
   replaceOrdersFromApi, setShifts, setVenues, updateBackendKitchenStatus,
@@ -59,6 +59,7 @@ function App() {
   const [authSession, setAuthSession] = useState(getSession);
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [attendanceSubmitting, setAttendanceSubmitting] = useState(false);
   const alertSequence = useRef(data.alertSequence || 0);
   const t = translations[language];
   const setLanguage = (value) => setPreference('language', value);
@@ -98,6 +99,17 @@ function App() {
       if (active) setShifts(rows);
     }).catch((error) => {
       if (active) showNotice(`Live shifts unavailable: ${error.message}`);
+    });
+    return () => { active = false; };
+  }, [authSession?.token, data.activeVenueId]);
+
+  useEffect(() => {
+    if (!authSession?.token || !data.activeVenueId) return undefined;
+    let active = true;
+    fetchAttendance().then((attendance) => {
+      if (active) setAttendance(attendance);
+    }).catch((error) => {
+      if (active) showNotice(`Live shift attendance unavailable: ${error.message}`);
     });
     return () => { active = false; };
   }, [authSession?.token, data.activeVenueId]);
@@ -202,6 +214,19 @@ function App() {
   const handleFullscreen = () => {
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen?.();
+  };
+  const handleAttendance = async (action) => {
+    setAttendanceSubmitting(true);
+    try {
+      if (action === 'check-in') await checkIn();
+      else await checkOut();
+      setAttendance(await fetchAttendance());
+      showNotice(action === 'check-in' ? t.checkedIn : t.checkedOut);
+    } catch (error) {
+      showNotice(`Shift attendance was not updated: ${error.message}`);
+    } finally {
+      setAttendanceSubmitting(false);
+    }
   };
 
   async function submitLogin(event) {
@@ -310,7 +335,7 @@ function App() {
           {page === 'overview' && <Overview data={data} venue={venue} t={t} setPage={setPage} showNotice={showNotice} onServed={handleServed} onKitchenStatus={handleKitchenStatus} />}
           {page === 'queue' && <OrderQueue data={data} venue={venue} t={t} showNotice={showNotice} onServed={handleServed} onKitchenStatus={handleKitchenStatus} />}
           {page === 'inventory' && <Inventory data={data} t={t} showNotice={showNotice} />}
-          {page === 'shifts' && <Shifts data={data} t={t} showNotice={showNotice} />}
+          {page === 'shifts' && <Shifts data={data} t={t} attendanceSubmitting={attendanceSubmitting} onCheckIn={() => handleAttendance('check-in')} onCheckOut={() => handleAttendance('check-out')} />}
           {page === 'profile' && <Profile venue={venue} t={t} />}
         </section>
       </main>
@@ -546,17 +571,19 @@ function Inventory({ data, t, showNotice }) {
   </>;
 }
 
-function Shifts({ data, t, showNotice }) {
+function Shifts({ data, t, showNotice, attendanceSubmitting, onCheckIn, onCheckOut }) {
   const activeShift = SHIFT_SCHEDULE.find((shift) => shift.id === data.activeShiftId);
   const stationLabel = (station) => t[stationNames[station]] || station;
 
   if (!SHIFT_SCHEDULE.length) return <>
     <PageHeading eyebrow={t.workspace} title={t.shiftsTitle} copy={t.shiftsCopy} />
+    <ShiftAttendance attendance={data.attendance} t={t} submitting={attendanceSubmitting} onCheckIn={onCheckIn} onCheckOut={onCheckOut} />
     <section className="panel content-panel"><p>No live shift records are configured for this venue.</p></section>
   </>;
 
   return <>
     <PageHeading eyebrow={t.workspace} title={t.shiftsTitle} copy={t.shiftsCopy} />
+    <ShiftAttendance attendance={data.attendance} t={t} submitting={attendanceSubmitting} onCheckIn={onCheckIn} onCheckOut={onCheckOut} />
     <div className="shifts-layout">
       <section className="panel active-shift-panel">
         <div className="panel-heading">
@@ -632,6 +659,37 @@ function Shifts({ data, t, showNotice }) {
   </>;
 }
 
+function ShiftAttendance({ attendance, t, submitting, onCheckIn, onCheckOut }) {
+  const active = attendance?.active;
+  const records = attendance?.records || [];
+  const formatTime = (value) => value
+    ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+    : '—';
+  return <section className="panel content-panel">
+    <div className="panel-heading">
+      <div><h2>{t.attendanceTitle}</h2><p>{t.attendanceCopy}</p></div>
+      <span className="settings-icon"><Clock3 size={17} /></span>
+    </div>
+    <div className="shift-current-banner">
+      <span>{active?.status || t.attendanceOff}</span>
+      <h3>{active ? t.attendanceOnDuty : t.attendanceOff}</h3>
+      <p><Clock3 size={15} />{t.checkInTime}: {formatTime(active?.check_in_at)}</p>
+    </div>
+    <button className={`button ${active ? 'button-quiet' : 'button-primary'}`} disabled={submitting} onClick={active ? onCheckOut : onCheckIn}>
+      {submitting ? t.attendanceSaving : active ? t.checkOut : t.checkIn}
+    </button>
+    {records.length > 0 && <div className="shift-schedule-list">
+      {records.slice(0, 5).map((record) => <article className="shift-schedule-entry" key={record.id}>
+        <div className="shift-schedule-title">
+          <h3>{record.status}</h3>
+          <span>{t.checkIn}: {formatTime(record.check_in_at)}</span>
+        </div>
+        <p>{t.checkOut}: {formatTime(record.check_out_at)}</p>
+      </article>)}
+    </div>}
+  </section>;
+}
+
 function Profile({ venue, t, user }) {
   const base = getApiBaseUrl();
   return <>
@@ -649,7 +707,7 @@ function Profile({ venue, t, user }) {
     <section className="panel content-panel endpoints-panel">
       <div className="panel-heading"><div><h2>{t.backend}</h2><p>REST contract · {base || 'VITE_API_URL not configured'}</p></div><span className="api-status"><i />{base ? 'Configured' : t.frontendOnly}</span></div>
       <div className="endpoint-list">{API_ENDPOINTS.map(({ method, name, path }) => <div className="endpoint-row" key={path}><span className="http-method">{method}</span><strong>{name}</strong><code>{base}{path}</code><ArrowRight size={15} /></div>)}</div>
-      <div className="endpoint-footnote"><CircleHelp size={15} />Orders and kitchen status are read from and written to the live backend.</div>
+      <div className="endpoint-footnote"><CircleHelp size={15} />{t.backendFootnote}</div>
     </section>
   </>;
 }

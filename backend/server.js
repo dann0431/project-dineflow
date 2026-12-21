@@ -102,6 +102,7 @@ app.post('/api/venues', requireAuth, requireRole('SUPER_ADMIN'), async (req, res
     const {
       name,
       type = 'restaurant',
+      email,
       contact_email = null,
       owner_name = null,
       owner_email = null,
@@ -115,6 +116,7 @@ app.post('/api/venues', requireAuth, requireRole('SUPER_ADMIN'), async (req, res
       admin_email,
       admin_password,
     } = req.body || {};
+    const normalizedEmail = String(email || admin_email || '').trim().toLowerCase();
     if (!name || typeof name !== 'string' || !name.trim()) {
       return res.status(400).json({ error: 'Venue name is required' });
     }
@@ -125,13 +127,13 @@ app.post('/api/venues', requireAuth, requireRole('SUPER_ADMIN'), async (req, res
       return res.status(400).json({ error: 'Invalid venue verification status' });
     }
     if (typeof admin_name !== 'string' || !admin_name.trim() ||
-      typeof admin_email !== 'string' || !admin_email.trim() ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) ||
       typeof admin_password !== 'string' || admin_password.length < 8) {
-      return res.status(400).json({ error: 'Admin name, email, and a password of at least 8 characters are required' });
+      return res.status(400).json({ error: 'Admin name, a valid business email, and a password of at least 8 characters are required' });
     }
     await client.query('BEGIN');
     transactionStarted = true;
-    const duplicate = await client.query('SELECT 1 FROM users WHERE lower(email) = lower($1) LIMIT 1', [admin_email.trim()]);
+    const duplicate = await client.query('SELECT 1 FROM users WHERE lower(trim(email)) = $1 LIMIT 1', [normalizedEmail]);
     if (duplicate.rows.length) {
       await client.query('ROLLBACK');
       transactionStarted = false;
@@ -143,7 +145,7 @@ app.post('/api/venues', requireAuth, requireRole('SUPER_ADMIN'), async (req, res
         tin_number, license_number, verification_status, verified_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
          CASE WHEN $11 = 'verified' THEN NOW() ELSE NULL END) RETURNING *`,
-      [name.trim(), String(type).toLowerCase(), address, phone, contact_email, owner_name, owner_email, owner_phone,
+      [name.trim(), String(type).toLowerCase(), address, phone, normalizedEmail || contact_email, owner_name, normalizedEmail || owner_email, owner_phone,
         tin_number, license_number, verification_status]
     );
     const venue = rows[0];
@@ -162,8 +164,8 @@ app.post('/api/venues', requireAuth, requireRole('SUPER_ADMIN'), async (req, res
     const passwordHash = await bcrypt.hash(admin_password, 12);
     await client.query(
       `INSERT INTO users (restaurant_id, venue_id, name, email, phone, password_hash, role)
-       VALUES ($1, $2, $3, lower($4), $5, $6, 'RESTAURANT_ADMIN')`,
-      [restaurantResult.rows[0].id, venue.id, admin_name.trim(), admin_email.trim(), phone, passwordHash]
+       VALUES ($1, $2, $3, $4, $5, $6, 'RESTAURANT_ADMIN')`,
+      [restaurantResult.rows[0].id, venue.id, admin_name.trim(), normalizedEmail, phone, passwordHash]
     );
     await client.query(
       `INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details)

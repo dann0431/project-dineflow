@@ -1,6 +1,28 @@
 const bcrypt = require('bcryptjs');
+const { createHash, randomInt, timingSafeEqual } = require('crypto');
 const pool = require('../config/db');
 const { signToken } = require('../middleware/auth');
+
+async function sendPasswordResetEmail(email, code) {
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: process.env.RESET_PASSWORD_FROM_EMAIL,
+      to: [email],
+      subject: 'Your DineFlow password reset code',
+      text: `Your DineFlow password reset code is ${code}. It expires in 15 minutes.`,
+    }),
+  });
+  if (!response.ok) throw new Error(`Email provider returned status ${response.status}`);
+}
+
+function hashResetCode(code) {
+  return createHash('sha256').update(code).digest('hex');
+}
 
 function phoneLookupValues(phone) {
   const digits = phone.replace(/\D/g, '');
@@ -92,6 +114,107 @@ exports.register = async (req, res, next) => {
 exports.customerLogin = (req, res, next) => loginUser(req, res, ['CUSTOMER']).catch(next);
 exports.adminLogin = (req, res, next) => loginUser(req, res, ['RESTAURANT_ADMIN']).catch(next);
 exports.superAdminLogin = (req, res, next) => loginUser(req, res, ['SUPER_ADMIN']).catch(next);
+
+exports.forgotPassword = async (req, res, next) => {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
+    }
+    if (!process.env.RESEND_API_KEY || !process.env.RESET_PASSWORD_FROM_EMAIL) {
+      return res.status(503).json({ error: 'Password reset email delivery is not configured' });
+    }
+
+    const { rows } = await pool.query(
+      `SELECT id FROM users WHERE lower(trim(email)) = $1 AND role = 'CUSTOMER' LIMIT 1`,
+      [email]
+    );
+    if (!rows.length) {
+      return res.json({ message: 'If a customer account exists for that email, a reset code has been sent.' });
+    }
+
+    const code = String(randomInt(0, 1000000)).padStart(6, '0');
+    const codeHash = hashResetCode(code);
+    await pool.query(
+      `UPDATE users
+       SET password_reset_code = $1, password_reset_expires_at = NOW() + INTERVAL '15 minutes',
+           password_reset_attempts = 0
+       WHERE id = $2 AND role = 'CUSTOMER'`,
+      [codeHash, rows[0].id]
+    );
+    try {
+      await sendPasswordResetEmail(email, code);
+    } catch (error) {
+      await pool.query(
+        `UPDATE users
+         SET password_reset_code = NULL, password_reset_expires_at = NULL, password_reset_attempts = 0
+         WHERE id = $1 AND password_reset_code = $2`,
+        [rows[0].id, codeHash]
+      );
+      console.error('Password reset email delivery failed:', error.message);
+      return res.status(502).json({ error: 'Reset email could not be sent. Please try again later.' });
+    }
+    return res.json({ message: 'If a customer account exists for that email, a reset code has been sent.' });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+exports.resetPassword = async (req, res, next) => {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    const password = req.body?.password;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Enter a valid email address and 6-digit reset code' });
+    }
+    if (typeof password !== 'string' || password.trim().length < 4) {
+      return res.status(400).json({ error: 'Password must be at least 4 characters long' });
+    }
+
+    const userResult = await pool.query(
+      `SELECT id, password_reset_code
+       FROM users
+       WHERE lower(trim(email)) = $1 AND role = 'CUSTOMER'
+         AND password_reset_expires_at > NOW() AND password_reset_attempts < 5
+       LIMIT 1`,
+      [email]
+    );
+    if (!userResult.rows.length) return res.status(400).json({ error: 'Invalid or expired reset code' });
+
+    const codeHash = hashResetCode(code);
+    const storedCodeHash = userResult.rows[0].password_reset_code;
+    const codeMatches = typeof storedCodeHash === 'string' && /^[a-f0-9]{64}$/.test(storedCodeHash) &&
+      timingSafeEqual(Buffer.from(storedCodeHash, 'hex'), Buffer.from(codeHash, 'hex'));
+    if (!codeMatches) {
+      await pool.query(
+        `UPDATE users
+         SET password_reset_attempts = password_reset_attempts + 1,
+             password_reset_code = CASE WHEN password_reset_attempts + 1 >= 5 THEN NULL ELSE password_reset_code END,
+             password_reset_expires_at = CASE WHEN password_reset_attempts + 1 >= 5 THEN NULL ELSE password_reset_expires_at END
+         WHERE id = $1 AND password_reset_attempts < 5`,
+        [userResult.rows[0].id]
+      );
+      return res.status(400).json({ error: 'Invalid or expired reset code' });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+    const { rows } = await pool.query(
+      `UPDATE users
+       SET password_hash = $1, password_reset_code = NULL, password_reset_expires_at = NULL,
+           password_reset_attempts = 0
+       WHERE lower(trim(email)) = $2 AND role = 'CUSTOMER'
+         AND password_reset_code = $3 AND password_reset_expires_at > NOW()
+         AND password_reset_attempts < 5
+       RETURNING id`,
+      [passwordHash, email, codeHash]
+    );
+    if (!rows.length) return res.status(400).json({ error: 'Invalid or expired reset code' });
+    return res.json({ message: 'Password reset successfully' });
+  } catch (error) {
+    return next(error);
+  }
+};
 
 exports.kdsLogin = async (req, res, next) => {
   try {

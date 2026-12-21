@@ -29,22 +29,27 @@ const formatVerifiedAt = (value) => {
     ? date.toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })
     : '—';
 };
-const platformVenuePayload = ({ name, type, phone, location, city, country, tin_number, license_number, verification_status, contactEmail, ownerName, ownerEmail, ownerPhone, adminName, adminEmail, password }) => ({
-  name,
-  type: String(type || 'restaurant').toLowerCase(),
-  phone: phone || null,
-  address: location || [city, country].filter(Boolean).join(', ') || null,
-  tin_number: tin_number || null,
-  license_number: license_number || null,
-  verification_status: verification_status || 'pending',
-  contact_email: contactEmail || null,
-  owner_name: ownerName || null,
-  owner_email: ownerEmail || null,
-  owner_phone: ownerPhone || null,
-  admin_name: adminName || null,
-  admin_email: adminEmail || null,
-  admin_password: password || null,
-});
+const platformVenuePayload = ({ name, type, phone, location, city, country, tin_number, license_number, verification_status, email, contactEmail, ownerName, ownerEmail, ownerPhone, adminName, adminEmail, password }) => {
+  const normalizeEmail = (value) => typeof value === 'string' && value.trim() ? value.trim().toLowerCase() : null;
+  const normalizedEmail = normalizeEmail(email);
+  return {
+    name,
+    type: String(type || 'restaurant').toLowerCase(),
+    phone: phone || null,
+    address: location || [city, country].filter(Boolean).join(', ') || null,
+    tin_number: tin_number || null,
+    license_number: license_number || null,
+    verification_status: verification_status || 'pending',
+    email: normalizedEmail,
+    contact_email: normalizedEmail || normalizeEmail(contactEmail),
+    owner_name: ownerName || null,
+    owner_email: normalizedEmail || normalizeEmail(ownerEmail),
+    owner_phone: ownerPhone || null,
+    admin_name: adminName || null,
+    admin_email: normalizedEmail || normalizeEmail(adminEmail),
+    admin_password: password || null,
+  };
+};
 function App() {
   const { user } = useAuth();
   const [data, setData] = useState(getData);
@@ -481,12 +486,12 @@ function RegisterModal({ data, onClose, onSuccess, onError }) {
   const [step, setStep] = useState(1);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({ name: '', type: 'Restaurant', country: 'Ethiopia', city: '', location: '', phone: '', contactEmail: '', tin_number: '', license_number: '', verification_status: 'pending', confirmVerified: false, ownerName: '', ownerEmail: '', ownerPhone: '', adminName: '', adminEmail: '', password: '', confirmPassword: '' });
+  const [form, setForm] = useState({ name: '', type: 'Restaurant', country: 'Ethiopia', city: '', location: '', phone: '', email: '', tin_number: '', license_number: '', verification_status: 'pending', confirmVerified: false, ownerName: '', ownerPhone: '', adminName: '', password: '', confirmPassword: '' });
   const update = (key, value) => setForm((current) => ({ ...current, [key]: value }));
   const validateStep = () => {
-    if (step === 1 && (!form.name.trim() || !form.city.trim() || !form.phone.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.contactEmail))) return 'Complete the venue name, city, phone, and valid contact email.';
-    if (step === 2 && (!form.ownerName.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.ownerEmail))) return 'Enter the owner name and a valid owner email.';
-    if (step === 3 && (!form.adminName.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.adminEmail) || form.password.length < 8 || form.password !== form.confirmPassword)) return 'Enter the admin details, use an 8+ character password, and make sure both passwords match.';
+    if (step === 1 && (!form.name.trim() || !form.city.trim() || !form.phone.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim()))) return 'Complete the venue name, city, phone, and valid business email.';
+    if (step === 2 && !form.ownerName.trim()) return 'Enter the owner name.';
+    if (step === 3 && (!form.adminName.trim() || form.password.length < 8 || form.password !== form.confirmPassword)) return 'Enter the admin name, use an 8+ character password, and make sure both passwords match.';
     return '';
   };
   const next = () => { const message = validateStep(); if (message) return setError(message); setError(''); setStep(Math.min(4, step + 1)); };
@@ -499,7 +504,10 @@ function RegisterModal({ data, onClose, onSuccess, onError }) {
     }
     setSaving(true);
     try {
-      const platformVenue = await createPlatformVenue(platformVenuePayload(form));
+      const platformVenue = await createPlatformVenue(platformVenuePayload({
+        ...form,
+        email: form.email.trim().toLowerCase(),
+      }));
       if (platformVenue?.id == null) throw new Error('Backend response did not include a venue ID.');
       onSuccess(`${form.name} was created in the live platform database.`);
     } catch (reason) {
@@ -512,10 +520,10 @@ function RegisterModal({ data, onClose, onSuccess, onError }) {
   const field = (label, key, props = {}) => <label>{label}<input {...props} value={form[key]} onChange={(event) => update(key, event.target.value)} /></label>;
   return <ModalFrame title="Register a new venue" subtitle="Create a live venue record and its initial admin account." onClose={onClose} wide><div className="stepper">{['Venue details', 'Owner info', 'Admin account', 'Review & create'].map((label, index) => <div key={label} className={`${step === index + 1 ? 'step-current' : ''} ${step > index + 1 ? 'step-done' : ''}`}><span>{step > index + 1 ? '✓' : index + 1}</span><small>{label}</small></div>)}</div>
     <div className="register-form">
-      {step === 1 && <><div className="form-section-title"><b>Venue details</b><small>First, tell us about the new location.</small></div><div className="form-grid">{field('Venue name *', 'name', { placeholder: 'e.g. Addis Garden Restaurant' })}<label>Venue type *<select value={form.type} onChange={(event) => update('type', event.target.value)}><option>Restaurant</option><option>Hotel</option></select></label><label>Country<select value={form.country} onChange={(event) => update('country', event.target.value)}><option>Ethiopia</option><option>Kenya</option><option>Other</option></select></label>{field('City *', 'city', { placeholder: 'Addis Ababa' })}{field('Location / address', 'location', { placeholder: 'Street, neighborhood, city' })}{field('Contact phone *', 'phone', { placeholder: '+251 9XX XXX XXX' })}{field('Contact email *', 'contactEmail', { type: 'email', placeholder: 'hello@venue.com' })}{field('TIN', 'tin_number', { placeholder: 'Tax Identification Number' })}{field('Business / Trade License Number', 'license_number', { placeholder: 'License number' })}<label>Legal verification status<select value={form.verification_status} onChange={(event) => setForm((current) => ({ ...current, verification_status: event.target.value, confirmVerified: false }))}><option value="pending">Pending</option><option value="verified">Verified</option><option value="rejected">Rejected</option></select></label>{form.verification_status === 'verified' && <label className="checkbox-label verification-confirm"><input type="checkbox" checked={form.confirmVerified} onChange={(event) => update('confirmVerified', event.target.checked)} />I confirm the legal registration documents have been reviewed.</label>}</div></>}
-      {step === 2 && <><div className="form-section-title"><b>Owner information</b><small>Primary business owner and point of contact.</small></div><div className="form-grid">{field('Owner full name *', 'ownerName', { placeholder: 'Full name' })}{field('Owner email *', 'ownerEmail', { type: 'email', placeholder: 'owner@venue.com' })}{field('Owner phone', 'ownerPhone', { placeholder: '+251 9XX XXX XXX' })}</div><div className="info-callout">The owner contact is used for billing notices and platform communications.</div></>}
-      {step === 3 && <><div className="form-section-title"><b>Restaurant / Hotel Admin account</b><small>Create the initial venue administrator account.</small></div><div className="form-grid">{field('Admin full name *', 'adminName', { placeholder: 'Full name' })}{field('Admin email *', 'adminEmail', { type: 'email', placeholder: 'admin@venue.com' })}{field('Temporary password *', 'password', { type: 'password', placeholder: 'At least 8 characters' })}{field('Confirm password *', 'confirmPassword', { type: 'password', placeholder: 'Repeat password' })}</div><div className="info-callout">This creates a Restaurant/Hotel Admin actor. Staff operate the Kitchen KDS under the venue’s role boundary.</div></>}
-      {step === 4 && <><div className="form-section-title"><b>Review and create</b><small>Confirm the venue details before creating the live database record.</small></div><div className="review-grid"><div><small>Venue</small><b>{form.name || '—'}</b><span>{form.type} · {form.city || 'Location not set'}</span></div><div><small>Owner contact</small><b>{form.ownerName || '—'}</b><span>{form.ownerEmail || '—'}</span></div><div><small>Venue admin</small><b>{form.adminName || '—'}</b><span>{form.adminEmail || '—'}</span></div><div><small>Legal registration</small><b>TIN: {form.tin_number || 'Not provided'}</b><span>License: {form.license_number || 'Not provided'} · {verificationLabel(form.verification_status)}</span></div></div><div className="review-confirmation">✓ A venue and its initial administrator account will be created in the live database.</div></>}
+      {step === 1 && <><div className="form-section-title"><b>Venue details</b><small>First, tell us about the new location.</small></div><div className="form-grid">{field('Venue name *', 'name', { placeholder: 'e.g. Addis Garden Restaurant' })}<label>Venue type *<select value={form.type} onChange={(event) => update('type', event.target.value)}><option>Restaurant</option><option>Hotel</option></select></label><label>Country<select value={form.country} onChange={(event) => update('country', event.target.value)}><option>Ethiopia</option><option>Kenya</option><option>Other</option></select></label>{field('City *', 'city', { placeholder: 'Addis Ababa' })}{field('Location / address', 'location', { placeholder: 'Street, neighborhood, city' })}{field('Contact phone *', 'phone', { placeholder: '+251 9XX XXX XXX' })}{field('Business and admin email *', 'email', { type: 'email', placeholder: 'hello@venue.com' })}{field('TIN', 'tin_number', { placeholder: 'Tax Identification Number' })}{field('Business / Trade License Number', 'license_number', { placeholder: 'License number' })}<label>Legal verification status<select value={form.verification_status} onChange={(event) => setForm((current) => ({ ...current, verification_status: event.target.value, confirmVerified: false }))}><option value="pending">Pending</option><option value="verified">Verified</option><option value="rejected">Rejected</option></select></label>{form.verification_status === 'verified' && <label className="checkbox-label verification-confirm"><input type="checkbox" checked={form.confirmVerified} onChange={(event) => update('confirmVerified', event.target.checked)} />I confirm the legal registration documents have been reviewed.</label>}</div></>}
+      {step === 2 && <><div className="form-section-title"><b>Owner information</b><small>Primary business owner and point of contact.</small></div><div className="form-grid">{field('Owner full name *', 'ownerName', { placeholder: 'Full name' })}{field('Owner phone', 'ownerPhone', { placeholder: '+251 9XX XXX XXX' })}</div><div className="info-callout">The business email above is used for owner contact and platform communications.</div></>}
+      {step === 3 && <><div className="form-section-title"><b>Restaurant / Hotel Admin account</b><small>Create the initial venue administrator account.</small></div><div className="form-grid">{field('Admin full name *', 'adminName', { placeholder: 'Full name' })}{field('Temporary password *', 'password', { type: 'password', placeholder: 'At least 8 characters' })}{field('Confirm password *', 'confirmPassword', { type: 'password', placeholder: 'Repeat password' })}</div><div className="info-callout">The business email will be the initial administrator’s login email. Staff operate the Kitchen KDS under the venue’s role boundary.</div></>}
+      {step === 4 && <><div className="form-section-title"><b>Review and create</b><small>Confirm the venue details before creating the live database record.</small></div><div className="review-grid"><div><small>Venue</small><b>{form.name || '—'}</b><span>{form.type} · {form.city || 'Location not set'}</span></div><div><small>Owner contact</small><b>{form.ownerName || '—'}</b><span>{form.email || '—'}</span></div><div><small>Venue admin</small><b>{form.adminName || '—'}</b><span>{form.email || '—'}</span></div><div><small>Legal registration</small><b>TIN: {form.tin_number || 'Not provided'}</b><span>License: {form.license_number || 'Not provided'} · {verificationLabel(form.verification_status)}</span></div></div><div className="review-confirmation">✓ A venue and its initial administrator account will be created in the live database.</div></>}
       {error && <div className="form-alert">{error}</div>}
     </div><div className="modal-actions"><button className="button button-secondary" onClick={() => step === 1 ? onClose() : setStep(step - 1)}>{step === 1 ? 'Cancel' : '← Back'}</button>{step < 4 ? <button className="button button-primary" onClick={next}>Continue <span>→</span></button> : <button className="button button-primary" onClick={submit} disabled={saving}>{saving ? 'Saving…' : 'Create venue'} <span>✓</span></button>}</div>
   </ModalFrame>;
