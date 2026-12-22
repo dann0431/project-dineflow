@@ -4,3 +4,6 @@ node_modules/
 *.zip
 dist/
 .vscode/
+
+frontend/Customer/.env.local
+*.local
