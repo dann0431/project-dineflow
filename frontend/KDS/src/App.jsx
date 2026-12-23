@@ -662,18 +662,29 @@ function Shifts({ data, t, showNotice, attendanceSubmitting, onCheckIn, onCheckO
 function ShiftAttendance({ attendance, t, submitting, onCheckIn, onCheckOut }) {
   const active = attendance?.active;
   const records = attendance?.records || [];
+  const shift = attendance?.shift;
+  const lastRecord = records[0] || null;
   const formatTime = (value) => value
     ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
     : '—';
+  const formatShiftTime = (value) => {
+    if (!value) return '—';
+    const timeMatch = String(value).match(/^(\d{1,2}):(\d{2})(?::\d{2})?/);
+    if (timeMatch) return `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '—' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  };
   return <section className="panel content-panel">
     <div className="panel-heading">
       <div><h2>{t.attendanceTitle}</h2><p>{t.attendanceCopy}</p></div>
       <span className="settings-icon"><Clock3 size={17} /></span>
     </div>
     <div className="shift-current-banner">
-      <span>{active?.status || t.attendanceOff}</span>
+      <span>{active ? 'Checked In' : 'Checked Out'}</span>
       <h3>{active ? t.attendanceOnDuty : t.attendanceOff}</h3>
       <p><Clock3 size={15} />{t.checkInTime}: {formatTime(active?.check_in_at)}</p>
+      {lastRecord?.check_out_at && <p><Clock3 size={15} />{t.checkOut}: {formatTime(lastRecord.check_out_at)}</p>}
+      {shift && <p><Clock3 size={15} />Shift time: {formatShiftTime(shift.start_time)} – {formatShiftTime(shift.end_time)}</p>}
     </div>
     <button className={`button ${active ? 'button-quiet' : 'button-primary'}`} disabled={submitting} onClick={active ? onCheckOut : onCheckIn}>
       {submitting ? t.attendanceSaving : active ? t.checkOut : t.checkIn}

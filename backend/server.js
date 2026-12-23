@@ -116,7 +116,7 @@ app.post('/api/venues', requireAuth, requireRole('SUPER_ADMIN'), async (req, res
       admin_email,
       admin_password,
     } = req.body || {};
-    const normalizedEmail = String(email || admin_email || '').trim().toLowerCase();
+    const normalizedEmail = String(email || admin_email || contact_email || owner_email || '').trim().toLowerCase();
     if (!name || typeof name !== 'string' || !name.trim()) {
       return res.status(400).json({ error: 'Venue name is required' });
     }
@@ -394,10 +394,24 @@ app.get('/api/shifts', requireAuth, requireRole('RESTAURANT_ADMIN', 'KITCHEN_STA
     if (venueId !== null && (!Number.isInteger(venueId) || venueId < 1)) {
       return res.status(400).json({ error: 'venue_id must be a positive integer' });
     }
-    const { rows } = await pool.query(
-      `SELECT * FROM shifts WHERE ($1::bigint IS NULL OR venue_id = $1) ORDER BY id ASC`,
-      [venueId]
-    );
+    let rows;
+    if (req.user.role === 'KITCHEN_STAFF') {
+      const result = await pool.query(
+        `SELECT s.* FROM shifts s
+         JOIN users u ON u.id = $1
+         WHERE s.venue_id = $2 AND s.status = 'active'
+           AND lower(trim(s.staff_name)) = lower(trim(u.name))
+         ORDER BY s.start_time ASC`,
+        [Number(req.user.userId), venueId]
+      );
+      rows = result.rows;
+    } else {
+      const result = await pool.query(
+        `SELECT * FROM shifts WHERE ($1::bigint IS NULL OR venue_id = $1) ORDER BY id ASC`,
+        [venueId]
+      );
+      rows = result.rows;
+    }
     res.json(rows);
   } catch (err) {
     res.status(500).json({ error: errorMessage(err) });

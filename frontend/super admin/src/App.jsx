@@ -41,13 +41,15 @@ const platformVenuePayload = ({ name, type, phone, location, city, country, tin_
     license_number: license_number || null,
     verification_status: verification_status || 'pending',
     email: normalizedEmail,
-    contact_email: normalizedEmail || normalizeEmail(contactEmail),
     owner_name: ownerName || null,
-    owner_email: normalizedEmail || normalizeEmail(ownerEmail),
     owner_phone: ownerPhone || null,
     admin_name: adminName || null,
-    admin_email: normalizedEmail || normalizeEmail(adminEmail),
     admin_password: password || null,
+    ...(!normalizedEmail ? {
+      contact_email: normalizeEmail(contactEmail),
+      owner_email: normalizeEmail(ownerEmail),
+      admin_email: normalizeEmail(adminEmail),
+    } : {}),
   };
 };
 function App() {

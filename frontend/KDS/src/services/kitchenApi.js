@@ -17,7 +17,7 @@ let state = {
   preferences: { sound: true, compact: false, language: 'en' },
   activeShiftId: '',
   shiftAssignments: {},
-  attendance: { records: [], active: null },
+  attendance: { records: [], active: null, shift: null },
   handoverNotes: '',
   connectionStatus: 'ONLINE',
   pendingSync: [],
@@ -41,11 +41,20 @@ export function setVenues(rows) {
   if (!venues.some((venue) => venue.id === state.activeVenueId)) state.activeVenueId = venues[0]?.id || ''
   emit()
 }
+function formatShiftTime(value) {
+  if (!value) return ''
+  const timeMatch = String(value).match(/^(\d{1,2}):(\d{2})(?::\d{2})?(?:[+-]\d{2}(?::?\d{2})?)?$/)
+  if (timeMatch) return `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+}
 export function setShifts(rows) {
   SHIFT_SCHEDULE = rows.map((row) => ({
     id: String(row.id),
-    startTime: row.start_time ? new Date(row.start_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '',
-    endTime: row.end_time ? new Date(row.end_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '',
+    startTime: formatShiftTime(row.start_time),
+    endTime: formatShiftTime(row.end_time),
     staff: [row.staff_name],
     stations: row.station ? [row.station] : STATIONS,
   }))
@@ -65,7 +74,7 @@ export function fetchAttendance() {
 }
 export function setAttendance(value) {
   if (!value || !Array.isArray(value.records)) throw new Error('The attendance endpoint returned an unexpected response.')
-  state.attendance = { records: value.records, active: value.active || null }
+  state.attendance = { records: value.records, active: value.active || null, shift: value.shift || null }
   emit()
 }
 export function checkIn() {
