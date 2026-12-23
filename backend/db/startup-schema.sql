@@ -170,6 +170,72 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE public.restaurants ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT 'Restaurant';
+ALTER TABLE public.restaurants ADD COLUMN IF NOT EXISTS address TEXT;
+ALTER TABLE public.restaurants ADD COLUMN IF NOT EXISTS type TEXT NOT NULL DEFAULT 'restaurant';
+ALTER TABLE public.restaurants ADD COLUMN IF NOT EXISTS open BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE public.restaurants ADD COLUMN IF NOT EXISTS verification_status TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE public.restaurants ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE public.venues ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT 'Venue';
+ALTER TABLE public.venues ADD COLUMN IF NOT EXISTS address TEXT;
+ALTER TABLE public.venues ADD COLUMN IF NOT EXISTS phone TEXT;
+ALTER TABLE public.venues ADD COLUMN IF NOT EXISTS tin_number TEXT;
+ALTER TABLE public.venues ADD COLUMN IF NOT EXISTS license_number TEXT;
+ALTER TABLE public.venues ADD COLUMN IF NOT EXISTS verification_status TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE public.venues ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+ALTER TABLE public.venues ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS restaurant_id BIGINT REFERENCES public.restaurants(id) ON DELETE SET NULL;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS name TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS phone TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS password_hash TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS pin_hash TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS role TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS restaurant_id BIGINT REFERENCES public.restaurants(id) ON DELETE CASCADE;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS venue_id BIGINT REFERENCES public.venues(id) ON DELETE CASCADE;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS name_am TEXT;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'Main';
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS station TEXT NOT NULL DEFAULT 'Hot kitchen';
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS price_etb NUMERIC(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS prep_mins INTEGER NOT NULL DEFAULT 15;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS available BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS image_url TEXT;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE public.shifts ADD COLUMN IF NOT EXISTS venue_id BIGINT REFERENCES public.venues(id) ON DELETE CASCADE;
+ALTER TABLE public.shifts ADD COLUMN IF NOT EXISTS staff_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.shifts ADD COLUMN IF NOT EXISTS role TEXT;
+ALTER TABLE public.shifts ADD COLUMN IF NOT EXISTS start_time TIMESTAMPTZ;
+ALTER TABLE public.shifts ADD COLUMN IF NOT EXISTS end_time TIMESTAMPTZ;
+ALTER TABLE public.shifts ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+ALTER TABLE public.shifts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE public.shift_attendance ADD COLUMN IF NOT EXISTS venue_id BIGINT REFERENCES public.venues(id) ON DELETE CASCADE;
+ALTER TABLE public.shift_attendance ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES public.users(id) ON DELETE CASCADE;
+ALTER TABLE public.shift_attendance ADD COLUMN IF NOT EXISTS check_in_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE public.shift_attendance ADD COLUMN IF NOT EXISTS check_out_at TIMESTAMPTZ;
+ALTER TABLE public.shift_attendance ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'PRESENT';
+ALTER TABLE public.shift_attendance ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE public.venue_tables ADD COLUMN IF NOT EXISTS venue_id BIGINT REFERENCES public.venues(id) ON DELETE CASCADE;
+ALTER TABLE public.venue_tables ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.venue_tables ADD COLUMN IF NOT EXISTS zone TEXT;
+ALTER TABLE public.venue_tables ADD COLUMN IF NOT EXISTS type TEXT NOT NULL DEFAULT 'table';
+ALTER TABLE public.venue_tables ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE;
+
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS actor_user_id BIGINT REFERENCES public.users(id) ON DELETE SET NULL;
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS entity_type TEXT;
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS entity_id TEXT;
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS details JSONB NOT NULL DEFAULT '{}'::JSONB;
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS restaurant_id BIGINT;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_id BIGINT;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS venue_id BIGINT;
@@ -202,6 +268,13 @@ ALTER TABLE public.feedback ADD COLUMN IF NOT EXISTS customer_name TEXT;
 ALTER TABLE public.feedback ADD COLUMN IF NOT EXISTS contact_info TEXT;
 ALTER TABLE public.feedback ADD COLUMN IF NOT EXISTS message TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.feedback ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+UPDATE public.venues SET verification_status = 'pending' WHERE verification_status IS NULL;
+ALTER TABLE public.venues ALTER COLUMN verification_status SET DEFAULT 'pending';
+ALTER TABLE public.venues ALTER COLUMN verification_status SET NOT NULL;
+UPDATE public.restaurants SET verification_status = 'pending' WHERE verification_status IS NULL;
+ALTER TABLE public.restaurants ALTER COLUMN verification_status SET DEFAULT 'pending';
+ALTER TABLE public.restaurants ALTER COLUMN verification_status SET NOT NULL;
 
 WITH candidates AS (
   SELECT v.id AS venue_id, r.id AS restaurant_id,
