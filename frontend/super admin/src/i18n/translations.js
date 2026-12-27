@@ -8,7 +8,7 @@ const translations = {
     settings: 'System Settings',
     audit: 'Audit Logs',
     logout: 'Logout',
-    welcome: 'Good morning, Alex',
+    welcome: 'Good morning',
     subtitle: 'Here’s what’s happening across your platform today.',
     register: 'Register new venue',
     search: 'Search anything...',
@@ -28,6 +28,7 @@ const translations = {
     language: 'Language'
   },
   am: {
+    welcome: 'እንደምን አደሩ',
     'TENANT MANAGEMENT': 'የደንበኛ ቦታ አስተዳደር',
     'REVENUE OPERATIONS': 'የገቢ አስተዳደር',
     'PLATFORM INTELLIGENCE': 'የመድረክ ትንታኔ',

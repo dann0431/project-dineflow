@@ -652,6 +652,8 @@ select option { background: var(--card); color: var(--text); }
 .status-preparing { background: #FFFBEB; color: #B45309; }
 .status-ready, .status-completed { background: #ECFDF5; color: #047857; }
 .status-cancelled { background: #FEF2F2; color: #B91C1C; }
+.status-waiting_payment { background: #FFFBEB; color: #B45309; }
+.payment-waiting-banner { margin: 22px 0; padding: 12px; border: 1px solid #FDE68A; border-radius: 9px; background: #FFFBEB; color: #92400E; font-size: 10px; }
 .order-detail-card { border-color: #E2E8F0; background: #fff; box-shadow: 0 6px 20px rgba(15,23,42,.035); }
 .order-detail-head h2, .order-list-card > strong { color: #0F172A; }
 .progress-step { color: #94A3B8; }

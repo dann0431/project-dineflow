@@ -9,6 +9,8 @@ const orderRoutes = require('./routes/orders');
 const menuRoutes = require('./routes/menu');
 const kdsRoutes = require('./routes/kds');
 const adminRoutes = require('./routes/admin');
+const inventoryRoutes = require('./routes/inventory');
+const adminController = require('./controllers/adminController');
 const superAdminRoutes = require('./routes/superAdmin');
 const { requireAuth, requireRole } = require('./middleware/auth');
 const { notFound, errorHandler } = require('./middleware/error');
@@ -170,8 +172,18 @@ app.post('/api/venues', requireAuth, requireRole('SUPER_ADMIN'), async (req, res
     await client.query(
       `INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details)
        VALUES ($1, 'venue.created', 'venue', $2, $3::jsonb)`,
-      [req.user.userId, String(venue.id), JSON.stringify({ name: venue.name })]
+      [req.user.userId, String(venue.id), JSON.stringify({
+        name: venue.name,
+        verification_status: venue.verification_status,
+      })]
     );
+    if (venue.verification_status === 'verified') {
+      await client.query(
+        `INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details)
+         VALUES ($1, 'venue.verified', 'venue', $2, $3::jsonb)`,
+        [req.user.userId, String(venue.id), JSON.stringify({ source: 'venue_creation' })]
+      );
+    }
     await client.query('COMMIT');
     transactionStarted = false;
     return res.status(201).json(venue);
@@ -190,6 +202,11 @@ const updateVenue = async (req, res) => {
     if (!Number.isInteger(venueId) || venueId < 1) return res.status(400).json({ error: 'A valid venue id is required' });
     if (req.user.role === 'RESTAURANT_ADMIN' && Number(req.user.venueId) !== venueId) {
       return res.status(403).json({ error: 'Venue access denied' });
+    }
+    const verificationFields = ['tin_number', 'license_number', 'verification_status'];
+    if (req.user.role !== 'SUPER_ADMIN' &&
+      verificationFields.some((field) => Object.prototype.hasOwnProperty.call(body, field))) {
+      return res.status(403).json({ error: 'Only a Super Admin can change venue verification details' });
     }
     const fields = {
       name: 'name',
@@ -263,15 +280,59 @@ const updateVenue = async (req, res) => {
     );
     values.push(venueId);
     const assignments = updates.map(([field, column], index) => `${column} = $${index + 1}`);
-    if (body.verification_status === 'verified') {
-      assignments.push('verified_at = COALESCE(verified_at, NOW())');
+    if (Object.prototype.hasOwnProperty.call(body, 'verification_status')) {
+      assignments.push(body.verification_status === 'verified'
+        ? 'verified_at = COALESCE(verified_at, NOW())'
+        : 'verified_at = NULL');
     }
-    const { rows } = await pool.query(
-      `UPDATE venues SET ${assignments.join(', ')} WHERE id = $${values.length} RETURNING *`,
-      values
-    );
-    if (!rows.length) return res.status(404).json({ error: 'Venue not found' });
-    res.json(rows[0]);
+    const client = await pool.connect();
+    let transactionStarted = false;
+    try {
+      await client.query('BEGIN');
+      transactionStarted = true;
+      const { rows: currentRows } = await client.query(
+        'SELECT verification_status FROM venues WHERE id = $1 FOR UPDATE',
+        [venueId]
+      );
+      if (!currentRows.length) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(404).json({ error: 'Venue not found' });
+      }
+      const { rows } = await client.query(
+        `UPDATE venues SET ${assignments.join(', ')} WHERE id = $${values.length} RETURNING *`,
+        values
+      );
+      const verificationChanged = Object.prototype.hasOwnProperty.call(body, 'verification_status') &&
+        body.verification_status !== currentRows[0].verification_status;
+      const action = verificationChanged && body.verification_status === 'verified'
+        ? 'venue.verified'
+        : verificationChanged && body.verification_status === 'rejected'
+          ? 'venue.rejected'
+          : 'venue.updated';
+      await client.query(
+        `INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details)
+         VALUES ($1, $2, 'venue', $3, $4::jsonb)`,
+        [req.user.userId, action, String(venueId), JSON.stringify({
+          fields: updates.map(([field]) => field),
+          ...(verificationChanged ? { verification_status: body.verification_status } : {}),
+        })]
+      );
+      await client.query('COMMIT');
+      transactionStarted = false;
+      return res.json(rows[0]);
+    } catch (err) {
+      if (transactionStarted) {
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackError) {
+          console.error('Venue update rollback failed:', rollbackError);
+        }
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
   } catch (err) {
     res.status(500).json({ error: errorMessage(err) });
   }
@@ -361,24 +422,7 @@ app.post('/api/tables', requireAuth, requireRole('RESTAURANT_ADMIN', 'SUPER_ADMI
 });
 
 app.use('/api/orders', orderRoutes);
-app.patch('/api/orders/:id/verify-payment', requireAuth, requireRole('RESTAURANT_ADMIN', 'SUPER_ADMIN'), async (req, res) => {
-  const orderId = Number(req.params.id);
-  if (!Number.isInteger(orderId) || orderId < 1) return res.status(400).json({ error: 'A valid order id is required' });
-  if (req.user.role === 'RESTAURANT_ADMIN' &&
-    (!Number.isInteger(Number(req.user.venueId)) || Number(req.user.venueId) < 1)) {
-    return res.status(403).json({ error: 'No venue is assigned to this account' });
-  }
-  try {
-    const { rows } = await pool.query(
-      `UPDATE orders SET payment_status = 'verified',
-       kitchen_status = CASE WHEN kitchen_status = 'waiting_payment' THEN 'queued' ELSE kitchen_status END
-       WHERE id = $1 AND ($2::bigint IS NULL OR venue_id = $2) RETURNING *`,
-      [orderId, req.user.role === 'SUPER_ADMIN' ? null : req.user.venueId]
-    );
-    if (!rows.length) return res.status(404).json({ error: 'Order not found' });
-    return res.status(200).json(rows[0]);
-  } catch (err) { return res.status(500).json({ error: errorMessage(err) }); }
-});
+app.patch('/api/orders/:id/verify-payment', requireAuth, requireRole('RESTAURANT_ADMIN', 'SUPER_ADMIN'), adminController.verifyPayment);
 
 // Shifts (Restaurant Admin & KDS)
 app.get('/api/shifts', requireAuth, requireRole('RESTAURANT_ADMIN', 'KITCHEN_STAFF', 'SUPER_ADMIN'), async (req, res) => {
@@ -530,6 +574,7 @@ app.post('/api/feedback', requireAuth, requireRole('CUSTOMER'), async (req, res)
 app.use('/api/auth', authRoutes);
 app.use('/api/menu', menuRoutes);
 app.use('/api/kds', kdsRoutes);
+app.use('/api/inventory', inventoryRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/superAdmin', superAdminRoutes);

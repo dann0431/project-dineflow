@@ -14,7 +14,8 @@ exports.queue = async (req, res, next) => {
   try {
     const venueId = Number(req.user.venueId);
     let query = `SELECT * FROM orders
-                 WHERE payment_status='verified'
+                 WHERE payment_status IN ('verified', 'paid')
+                   AND kitchen_status <> 'waiting_payment'
                    AND kitchen_status NOT IN ('completed','cancelled')`;
     const params = [];
     if (req.user.role !== 'SUPER_ADMIN') {
@@ -28,6 +29,28 @@ exports.queue = async (req, res, next) => {
     const { rows } = await pool.query(query, params);
     res.json(rows);
   } catch (err) { next(err); }
+};
+
+exports.displayQueue = async (req, res, next) => {
+  const configuredVenueId = Number(process.env.KDS_LOCAL_DISPLAY_VENUE_ID || 1);
+  const venueId = Number(req.query.venue_id || configuredVenueId);
+  if (!Number.isInteger(configuredVenueId) || configuredVenueId < 1 ||
+    !Number.isInteger(venueId) || venueId < 1) {
+    return res.status(400).json({ error: 'A valid local display venue_id is required' });
+  }
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, venue_id, table_number, order_type, location, customer_name,
+              items, kitchen_status, payment_status, created_at
+       FROM orders
+       WHERE venue_id = $1 AND payment_status IN ('verified', 'paid')
+         AND kitchen_status <> 'waiting_payment'
+         AND kitchen_status NOT IN ('completed', 'cancelled')
+       ORDER BY id ASC`,
+      [venueId]
+    );
+    return res.json(rows);
+  } catch (err) { return next(err); }
 };
 
 exports.attendance = async (req, res, next) => {
@@ -92,25 +115,72 @@ exports.checkOut = async (req, res, next) => {
   } catch (err) { return next(err); }
 };
 
-exports.updateStatus = async (req, res, next) => {
+async function updateKitchenStatus(req, res, next, venueId, isSuperAdmin) {
   try {
-    const kitchenStatus = req.body.kitchen_status ?? req.body.status;
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId < 1) {
+      return res.status(400).json({ error: 'A valid order id is required' });
+    }
+    const body = req.body || {};
+    const kitchenStatus = body.kitchen_status ?? body.status;
     if (!['queued', 'preparing', 'ready', 'completed', 'cancelled'].includes(String(kitchenStatus || '').toLowerCase())) {
       return res.status(400).json({ error: 'kitchen_status must be queued, preparing, ready, completed, or cancelled' });
     }
-    const venueId = Number(req.user.venueId);
-    let query = 'UPDATE orders SET kitchen_status=$1 WHERE id=$2';
-    const params = [String(kitchenStatus).toLowerCase(), req.params.id];
-    if (req.user.role !== 'SUPER_ADMIN') {
+    const status = String(kitchenStatus).toLowerCase();
+    const validPreviousStatuses = {
+      queued: ['queued'],
+      preparing: ['queued', 'sent_to_kitchen', 'preparing'],
+      ready: ['preparing', 'ready'],
+      completed: ['ready', 'completed'],
+      cancelled: ['queued', 'sent_to_kitchen', 'preparing', 'ready', 'cancelled'],
+    }[status];
+    let query = `UPDATE orders SET kitchen_status=$1
+                 WHERE id=$2 AND payment_status IN ('verified', 'paid')
+                   AND kitchen_status <> 'waiting_payment'`;
+    const params = [status, orderId];
+    if (!isSuperAdmin) {
       if (!Number.isInteger(venueId) || venueId < 1) {
         return res.status(403).json({ error: 'A venue-assigned kitchen account is required' });
       }
       query += ' AND venue_id=$3';
       params.push(venueId);
     }
+    query += ` AND kitchen_status = ANY($${params.length + 1}::text[])`;
+    params.push(validPreviousStatuses);
     query += ' RETURNING *';
     const { rows } = await pool.query(query, params);
-    if (!rows.length) return res.status(404).json({ error: 'Order not found' });
+    if (!rows.length) {
+      const lookupParams = [orderId];
+      let lookup = 'SELECT payment_status, kitchen_status FROM orders WHERE id=$1';
+      if (!isSuperAdmin) {
+        lookup += ' AND venue_id=$2';
+        lookupParams.push(venueId);
+      }
+      const currentResult = await pool.query(lookup, lookupParams);
+      if (!currentResult.rows.length) return res.status(404).json({ error: 'Order not found for this venue' });
+      const current = currentResult.rows[0];
+      if (!['verified', 'paid'].includes(String(current.payment_status).toLowerCase()) ||
+        String(current.kitchen_status).toLowerCase() === 'waiting_payment') {
+        return res.status(409).json({ error: 'Payment must be verified before kitchen status can change' });
+      }
+      return res.status(409).json({
+        error: `Cannot change kitchen status from ${current.kitchen_status} to ${status}`,
+      });
+    }
     res.json(rows[0]);
   } catch (err) { next(err); }
+}
+
+exports.updateStatus = (req, res, next) => updateKitchenStatus(
+  req, res, next, Number(req.user.venueId), req.user.role === 'SUPER_ADMIN'
+);
+
+exports.updateDisplayStatus = (req, res, next) => {
+  const configuredVenueId = Number(process.env.KDS_LOCAL_DISPLAY_VENUE_ID || 1);
+  const venueId = Number(req.body?.venue_id || configuredVenueId);
+  if (!Number.isInteger(configuredVenueId) || configuredVenueId < 1 ||
+    !Number.isInteger(venueId) || venueId < 1) {
+    return res.status(400).json({ error: 'A valid local display venue_id is required' });
+  }
+  return updateKitchenStatus(req, res, next, venueId, false);
 };

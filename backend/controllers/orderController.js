@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { adjustOrderStock } = require('../services/inventoryService');
 
 exports.create = async (req, res, next) => {
   const b = req.body || {};
@@ -22,6 +23,14 @@ exports.create = async (req, res, next) => {
     if (!/^\d+$/.test(String(item.id ?? '')) || !Number.isInteger(quantity) || quantity < 1) {
       return res.status(400).json({ error: 'Each order item must include a valid menu item id and positive integer quantity' });
     }
+  }
+  const requestedQuantityById = new Map();
+  for (const item of items) {
+    const id = String(Number(item.id));
+    requestedQuantityById.set(id, (requestedQuantityById.get(id) || 0) + Number(item.quantity));
+  }
+  if ([...requestedQuantityById.values()].some((quantity) => quantity > 2147483647)) {
+    return res.status(400).json({ error: 'Order item quantity exceeds the supported limit' });
   }
 
   let client;
@@ -49,8 +58,14 @@ exports.create = async (req, res, next) => {
     let subtotal = 0;
     for (const item of items) {
       const { rows: menuRows } = await client.query(
-        `SELECT id, name, name_am, price_etb, station, prep_mins
-         FROM menu_items WHERE id = $1 AND venue_id = $2 AND available = TRUE`,
+        `SELECT menu.id, menu.name, menu.name_am, menu.price_etb, menu.station, menu.prep_mins,
+                stock.quantity AS stock_quantity, stock.status_override
+         FROM menu_items menu
+         LEFT JOIN menu_item_stock stock
+           ON stock.menu_item_id = menu.id AND stock.venue_id = menu.venue_id
+         WHERE menu.id = $1 AND menu.venue_id = $2 AND menu.available = TRUE
+           AND (stock.menu_item_id IS NULL OR
+             (stock.status_override IS DISTINCT FROM 'out' AND (stock.quantity IS NULL OR stock.quantity > 0)))`,
         [item.id, venueId]
       );
       if (!menuRows.length) {
@@ -60,6 +75,14 @@ exports.create = async (req, res, next) => {
       }
       const menuItem = menuRows[0];
       const quantity = Number(item.quantity);
+      if (menuItem.stock_quantity !== null &&
+        Number(menuItem.stock_quantity) < requestedQuantityById.get(String(menuItem.id))) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(400).json({
+          error: `Only ${menuItem.stock_quantity} of ${menuItem.name} remain in stock`,
+        });
+      }
       const unitPrice = Number(menuItem.price_etb);
       subtotal += unitPrice * quantity;
       canonicalItems.push({
@@ -150,10 +173,13 @@ exports.updateStatus = async (req, res, next) => {
   try {
     const { rows } = await pool.query(
       `UPDATE orders SET kitchen_status = $1
-       WHERE id = $2 AND ($3::bigint IS NULL OR venue_id = $3) RETURNING *`,
+       WHERE id = $2 AND ($3::bigint IS NULL OR venue_id = $3)
+         AND payment_status IN ('verified', 'paid')
+         AND kitchen_status <> 'waiting_payment'
+       RETURNING *`,
       [status, orderId, req.user.role === 'SUPER_ADMIN' ? null : req.user.venueId]
     );
-    if (!rows.length) return res.status(404).json({ error: 'Order not found' });
+    if (!rows.length) return res.status(409).json({ error: 'Order is unavailable or payment has not been verified' });
     return res.status(200).json(rows[0]);
   } catch (err) { return next(err); }
 };
@@ -163,21 +189,65 @@ exports.updateCustomerOrder = async (req, res, next) => {
   if (!Number.isInteger(orderId) || orderId < 1) return res.status(400).json({ error: 'A valid order id is required' });
   const { items } = req.body || {};
   if (req.body?.cancel === true) {
+    let client;
+    let transactionStarted = false;
     try {
-      const { rows } = await pool.query(
-        `UPDATE orders SET kitchen_status = 'cancelled'
-         WHERE id = $1 AND customer_id = $2 AND kitchen_status IN ('waiting_payment', 'queued')
-         RETURNING *`,
+      client = await pool.connect();
+      await client.query('BEGIN');
+      transactionStarted = true;
+      const { rows: orderRows } = await client.query(
+        `SELECT * FROM orders WHERE id = $1 AND customer_id = $2
+         AND kitchen_status IN ('waiting_payment', 'queued') FOR UPDATE`,
         [orderId, req.user.userId]
       );
-      if (!rows.length) return res.status(404).json({ error: 'Order not found or can no longer be cancelled' });
+      if (!orderRows.length) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(404).json({ error: 'Order not found or can no longer be cancelled' });
+      }
+      const order = orderRows[0];
+      if (['verified', 'paid'].includes(String(order.payment_status).toLowerCase())) {
+        const stockResult = await adjustOrderStock(client, {
+          orderId,
+          venueId: Number(order.venue_id),
+          items: [],
+          actorUserId: req.user.userId,
+          note: 'Reservation released because the order was cancelled',
+        });
+        if (stockResult.error) {
+          await client.query('ROLLBACK');
+          transactionStarted = false;
+          return res.status(409).json({ error: stockResult.error });
+        }
+      }
+      const { rows } = await client.query(
+        `UPDATE orders SET kitchen_status = 'cancelled' WHERE id = $1 RETURNING *`,
+        [orderId]
+      );
+      await client.query('COMMIT');
+      transactionStarted = false;
       return res.status(200).json(rows[0]);
-    } catch (err) { return next(err); }
+    } catch (err) {
+      if (client && transactionStarted) {
+        try { await client.query('ROLLBACK'); } catch (rollbackError) { return next(rollbackError); }
+      }
+      return next(err);
+    } finally {
+      if (client) client.release();
+    }
   }
   if (!Array.isArray(items) || !items.length || items.some((item) =>
     !/^\d+$/.test(String(item?.id ?? '')) || !Number.isInteger(Number(item?.quantity)) || Number(item.quantity) < 1
   )) {
     return res.status(400).json({ error: 'Each order item must include a valid menu item id and positive integer quantity' });
+  }
+  const requestedQuantityById = new Map();
+  for (const item of items) {
+    const id = String(Number(item.id));
+    requestedQuantityById.set(id, (requestedQuantityById.get(id) || 0) + Number(item.quantity));
+  }
+  if ([...requestedQuantityById.values()].some((quantity) => quantity > 2147483647)) {
+    return res.status(400).json({ error: 'Order item quantity exceeds the supported limit' });
   }
   let client;
   let transactionStarted = false;
@@ -196,12 +266,24 @@ exports.updateCustomerOrder = async (req, res, next) => {
       return res.status(404).json({ error: 'Order not found or can no longer be changed' });
     }
     const order = orderRows[0];
+    const { rows: oldItems } = await client.query(
+      `SELECT menu_item_id AS id, SUM(quantity)::int AS quantity
+       FROM order_items WHERE order_id = $1 AND menu_item_id IS NOT NULL
+       GROUP BY menu_item_id`,
+      [order.id]
+    );
+    const oldQuantities = new Map(oldItems.map((item) => [String(item.id), Number(item.quantity)]));
+    const hasReservation = ['verified', 'paid'].includes(String(order.payment_status).toLowerCase());
     const canonicalItems = [];
     let subtotal = 0;
     for (const item of items) {
       const { rows: menuRows } = await client.query(
-        `SELECT id, name, name_am, price_etb, station, prep_mins
-         FROM menu_items WHERE id = $1 AND venue_id = $2 AND available = TRUE`,
+        `SELECT menu.id, menu.name, menu.name_am, menu.price_etb, menu.station, menu.prep_mins,
+                stock.quantity AS stock_quantity, stock.status_override
+         FROM menu_items menu
+         LEFT JOIN menu_item_stock stock
+           ON stock.menu_item_id = menu.id AND stock.venue_id = menu.venue_id
+         WHERE menu.id = $1 AND menu.venue_id = $2 AND menu.available = TRUE`,
         [item.id, order.venue_id]
       );
       if (!menuRows.length) {
@@ -211,6 +293,21 @@ exports.updateCustomerOrder = async (req, res, next) => {
       }
       const menuItem = menuRows[0];
       const quantity = Number(item.quantity);
+      const reservedQuantity = hasReservation ? oldQuantities.get(String(menuItem.id)) || 0 : 0;
+      const stockAvailable = menuItem.stock_quantity === null
+        ? Number.POSITIVE_INFINITY
+        : Number(menuItem.stock_quantity) + reservedQuantity;
+      const requestedQuantity = requestedQuantityById.get(String(menuItem.id));
+      if ((menuItem.status_override === 'out' && requestedQuantity > reservedQuantity) ||
+        requestedQuantity > stockAvailable) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(400).json({
+          error: menuItem.status_override === 'out'
+            ? `${menuItem.name} is marked out of stock`
+            : `Only ${stockAvailable} of ${menuItem.name} remain available for this order`,
+        });
+      }
       const unitPrice = Number(menuItem.price_etb);
       subtotal += unitPrice * quantity;
       canonicalItems.push({
@@ -218,6 +315,20 @@ exports.updateCustomerOrder = async (req, res, next) => {
         price_etb: unitPrice, quantity, station: menuItem.station,
         prep_mins: menuItem.prep_mins, note: typeof item.note === 'string' ? item.note.trim() : '',
       });
+    }
+    if (hasReservation) {
+      const stockResult = await adjustOrderStock(client, {
+        orderId: order.id,
+        venueId: Number(order.venue_id),
+        items: canonicalItems,
+        actorUserId: req.user.userId,
+        note: 'Order contents updated',
+      });
+      if (stockResult.error) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(409).json({ error: stockResult.error });
+      }
     }
     const { rows: venueRows } = await client.query(
       'SELECT tax_rate, service_charge_rate FROM venues WHERE id = $1',

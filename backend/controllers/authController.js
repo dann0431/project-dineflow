@@ -2,6 +2,7 @@ const bcrypt = require('bcryptjs');
 const { createHash, randomInt, timingSafeEqual } = require('crypto');
 const pool = require('../config/db');
 const { signToken } = require('../middleware/auth');
+const BCRYPT_HASH_PATTERN = /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/;
 
 async function sendPasswordResetEmail(email, code) {
   const response = await fetch('https://api.resend.com/emails', {
@@ -36,7 +37,7 @@ function phoneLookupValues(phone) {
   return [...values].filter(Boolean);
 }
 
-async function loginUser(req, res, allowedRoles) {
+async function loginUser(req, res, allowedRoles, checkRoleAfterPassword = false) {
   const identifier = String(req.body?.email || req.body?.phone || req.body?.identifier || '').trim();
   const password = req.body?.password;
   if (!identifier || typeof password !== 'string') {
@@ -52,20 +53,38 @@ async function loginUser(req, res, allowedRoles) {
     return res.status(400).json({ error: 'Enter a valid email address or phone number' });
   }
   const lookup = isEmail
-    ? 'lower(email) = $1'
+    ? 'lower(trim(email)) = $1'
     : `regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g') = ANY($1::text[])`;
+  const roleFilter = checkRoleAfterPassword ? '' : ' AND role = ANY($2)';
   const { rows } = await pool.query(
-    `SELECT * FROM users WHERE ${lookup} AND role = ANY($2) LIMIT 2`,
-    [isEmail ? lookupValues[0] : lookupValues, allowedRoles]
+    `SELECT * FROM users WHERE ${lookup}${roleFilter} LIMIT 2`,
+    checkRoleAfterPassword
+      ? [isEmail ? lookupValues[0] : lookupValues]
+      : [isEmail ? lookupValues[0] : lookupValues, allowedRoles]
   );
   if (rows.length > 1) {
     return res.status(409).json({ error: 'Multiple accounts use this phone number. Sign in with email instead.' });
   }
   const user = rows[0];
-  if (!user || !user.password_hash || !await bcrypt.compare(password, user.password_hash) || !user.active) {
+  if (!user || !user.password_hash || !user.active) {
     return res.status(401).json({ error: 'Invalid credentials' });
   }
+  const passwordMatches = BCRYPT_HASH_PATTERN.test(user.password_hash)
+    && await bcrypt.compare(password, user.password_hash);
+  if (!passwordMatches) return res.status(401).json({ error: 'Invalid credentials' });
+  if (!allowedRoles.includes(user.role)) {
+    return res.status(checkRoleAfterPassword ? 403 : 401).json({
+      error: checkRoleAfterPassword ? 'Super Admin access is required' : 'Invalid credentials',
+    });
+  }
   const token = signToken(user);
+  if (user.role === 'SUPER_ADMIN') {
+    await pool.query(
+      `INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details)
+       VALUES ($1, 'super_admin.login', 'user', $2, $3::jsonb)`,
+      [user.id, String(user.id), JSON.stringify({ role: user.role })]
+    );
+  }
   return res.json({ accessToken: token, token, user: publicUser(user) });
 }
 
@@ -113,7 +132,7 @@ exports.register = async (req, res, next) => {
 
 exports.customerLogin = (req, res, next) => loginUser(req, res, ['CUSTOMER']).catch(next);
 exports.adminLogin = (req, res, next) => loginUser(req, res, ['RESTAURANT_ADMIN']).catch(next);
-exports.superAdminLogin = (req, res, next) => loginUser(req, res, ['SUPER_ADMIN']).catch(next);
+exports.superAdminLogin = (req, res, next) => loginUser(req, res, ['SUPER_ADMIN'], true).catch(next);
 
 exports.forgotPassword = async (req, res, next) => {
   try {

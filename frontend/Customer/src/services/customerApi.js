@@ -47,7 +47,7 @@ export function setVenues(rows) {
     rating: null,
     hours: '',
   })))
-  emit()
+  commit((current) => ({ ...current }))
 }
 
 const categoryIds = {
@@ -71,36 +71,43 @@ export function setMenuItems(rows) {
     image_url: row.image_url || '',
     outOfStock: row.available === false,
   })))
-  emit()
+  commit((current) => ({ ...current }))
 }
 export function setVenueTables(rows) {
   venueTables.splice(0, venueTables.length, ...rows)
   occupiedTables.splice(0, occupiedTables.length, ...rows.filter((row) => row.occupied).map((row) => String(row.name).replace(/^Table\s*/i, '').padStart(2, '0')))
-  emit()
+  commit((current) => ({ ...current }))
 }
 
 export function setOrders(rows) {
-  const status = { waiting_payment: 'SENT_TO_KITCHEN', queued: 'SENT_TO_KITCHEN', preparing: 'PREPARING', ready: 'READY', completed: 'COMPLETED', cancelled: 'CANCELLED' }
+  const status = { queued: 'SENT_TO_KITCHEN', sent_to_kitchen: 'SENT_TO_KITCHEN', preparing: 'PREPARING', ready: 'READY', completed: 'COMPLETED', cancelled: 'CANCELLED' }
   commit((current) => ({
     ...current,
-    orders: rows.map((row) => ({
-      id: String(row.id),
-      venueId: String(row.venue_id),
-      venueName: venues.find((venue) => venue.id === String(row.venue_id))?.name || '',
-      items: (Array.isArray(row.items) ? row.items : []).map((item) => ({
-        ...item, id: String(item.id), name: item.name, nameAm: item.name_am || item.name,
-        price: Number(item.price_etb ?? item.price), quantity: Number(item.quantity), note: item.note || '',
-      })),
-      total: Number(row.total_etb),
-      location: row.location || {},
-      status: status[String(row.kitchen_status || '').toLowerCase()] || 'SENT_TO_KITCHEN',
-      paymentStatus: String(row.payment_status || '').toUpperCase(),
-      paymentMethod: row.payment_method,
-      customer: { name: row.customer_name || '', email: '', phone: row.customer_contact || '' },
-      createdAt: row.created_at,
-      feedbackSubmitted: false,
-      alerts: [],
-    })),
+    orders: rows.map((row) => {
+      const existing = current.orders.find((order) => order.id === String(row.id))
+      const paymentStatus = String(row.payment_status || 'pending').toLowerCase()
+      const kitchenStatus = String(row.kitchen_status || '').toLowerCase()
+      const awaitingPayment = !['verified', 'paid'].includes(paymentStatus)
+        && !['completed', 'cancelled'].includes(kitchenStatus)
+      return {
+        id: String(row.id),
+        venueId: String(row.venue_id),
+        venueName: venues.find((venue) => venue.id === String(row.venue_id))?.name || '',
+        items: (Array.isArray(row.items) ? row.items : []).map((item) => ({
+          ...item, id: String(item.id), name: item.name, nameAm: item.name_am || item.name,
+          price: Number(item.price_etb ?? item.price), quantity: Number(item.quantity), note: item.note || '',
+        })),
+        total: Number(row.total_etb),
+        location: row.location || {},
+        status: awaitingPayment ? 'WAITING_PAYMENT' : status[kitchenStatus] || 'SENT_TO_KITCHEN',
+        paymentStatus: paymentStatus.toUpperCase(),
+        paymentMethod: row.payment_method,
+        customer: { name: row.customer_name || '', email: '', phone: row.customer_contact || '' },
+        createdAt: row.created_at,
+        feedbackSubmitted: existing?.feedbackSubmitted || false,
+        alerts: existing?.alerts || [],
+      }
+    }),
   }))
 }
 
@@ -209,7 +216,7 @@ export const restApi = {
   requestPasswordReset: (payload) => apiRequest('/api/auth/forgot-password', { method: 'POST', body: payload }),
   resetCustomerPassword: (payload) => apiRequest('/api/auth/reset-password', { method: 'POST', body: payload }),
   getVenues: () => apiRequest('/api/venues'),
-  getMenu: () => apiRequest('/api/menu'),
+  getMenu: (venueId) => apiRequest(`/api/menu${venueId ? `?venue_id=${encodeURIComponent(venueId)}` : ''}`),
   getTables: (venueId) => request(`/api/tables?venue_id=${encodeURIComponent(venueId)}`),
   getCustomerOrders: () => request('/api/orders/my'),
   createCustomerOrder: (payload) => request('/api/orders', { method: 'POST', body: payload }),

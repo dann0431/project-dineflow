@@ -17,7 +17,7 @@ export default function LoginPage() {
     try {
       await login(values.email, values.password);
     } catch (reason) {
-      setError(reason.message);
+      setError(reason?.message || 'Sign-in failed. Please check your credentials and try again.');
     } finally {
       setBusy(false);
     }

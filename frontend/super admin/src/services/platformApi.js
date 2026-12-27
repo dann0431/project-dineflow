@@ -11,6 +11,22 @@ export function deletePlatformVenue(id) {
   return apiRequest(`/api/venues/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
+export function getPlatformSettings() {
+  return apiRequest('/api/super-admin/settings')
+}
+export function updatePlatformSettings(settings) {
+  return apiRequest('/api/super-admin/settings', { method: 'PUT', body: settings })
+}
+export function getPlatformBilling() {
+  return apiRequest('/api/super-admin/billing')
+}
+export function updateVenueSubscription(venueId, subscription) {
+  return apiRequest(`/api/super-admin/billing/${encodeURIComponent(venueId)}`, {
+    method: 'PUT',
+    body: subscription,
+  })
+}
+
 export async function getPlatformData() {
   const paths = ['/api/super-admin/venues', '/api/orders', '/api/feedback', '/api/super-admin/overview', '/api/super-admin/users', '/api/super-admin/audit-logs']
   const results = await Promise.allSettled(paths.map((path) => apiRequest(path)))

@@ -1,8 +1,8 @@
 import { API_BASE_URL, apiRequest } from '../api.js'
 
 export const API_ENDPOINTS = [
-  { method: 'GET', name: 'Orders', path: '/api/orders' },
-  { method: 'PATCH', name: 'Kitchen status', path: '/api/orders/:id' },
+  { method: 'GET', name: 'Orders', path: '/api/kds/queue' },
+  { method: 'PATCH', name: 'Kitchen status', path: '/api/kds/orders/:id/status' },
   { method: 'GET', name: 'My shift attendance', path: '/api/kds/attendance' },
   { method: 'POST', name: 'Shift check-in', path: '/api/kds/attendance/check-in' },
   { method: 'POST', name: 'Shift check-out', path: '/api/kds/attendance/check-out' },
@@ -19,7 +19,7 @@ let state = {
   shiftAssignments: {},
   attendance: { records: [], active: null, shift: null },
   handoverNotes: '',
-  connectionStatus: 'ONLINE',
+  connectionStatus: 'OFFLINE',
   pendingSync: [],
   inventory: [],
   activity: [],
@@ -66,6 +66,62 @@ export function setShifts(rows) {
   }]))
   emit()
 }
+function mapInventoryItem(row) {
+  const stockStatus = ['full', 'low', 'out', 'untracked'].includes(String(row.stock_status))
+    ? String(row.stock_status)
+    : 'untracked'
+  return {
+    id: String(row.id),
+    name: row.name,
+    count: row.stock_quantity === null || row.stock_quantity === undefined
+      ? null
+      : Number(row.stock_quantity),
+    lowThreshold: Number(row.low_threshold ?? 5),
+    stockStatus,
+    low: stockStatus === 'low' || stockStatus === 'out',
+    out: stockStatus === 'out',
+    read: false,
+  }
+}
+export function setInventory(rows) {
+  if (!Array.isArray(rows)) throw new Error('The inventory endpoint returned an unexpected response.')
+  state.inventory = rows.map(mapInventoryItem)
+  emit()
+}
+export function updateInventoryItem(row) {
+  const mapped = mapInventoryItem(row)
+  const found = state.inventory.some((item) => item.id === mapped.id)
+  state.inventory = found
+    ? state.inventory.map((item) => item.id === mapped.id ? mapped : item)
+    : [...state.inventory, mapped]
+  emit()
+}
+export function fetchInventory(venueId) {
+  return apiRequest(`/api/kds/inventory?venue_id=${encodeURIComponent(venueId)}`)
+}
+export function fetchDisplayInventory(venueId) {
+  return apiRequest(`/api/kds/display/inventory?venue_id=${encodeURIComponent(venueId)}`, { includeAuth: false })
+}
+export function updateInventoryStatus(id, stockStatus, displayMode = false, venueId) {
+  const path = displayMode
+    ? `/api/kds/display/inventory/${encodeURIComponent(id)}/status`
+    : `/api/kds/inventory/${encodeURIComponent(id)}/status`
+  return apiRequest(path, {
+    method: 'PATCH',
+    body: { stock_status: stockStatus, venue_id: venueId },
+    ...(displayMode ? { includeAuth: false } : {}),
+  })
+}
+export function restockInventoryItem(id, quantity, displayMode = false, venueId) {
+  const path = displayMode
+    ? `/api/kds/display/inventory/${encodeURIComponent(id)}/restock`
+    : `/api/kds/inventory/${encodeURIComponent(id)}/restock`
+  return apiRequest(path, {
+    method: 'POST',
+    body: { quantity, venue_id: venueId },
+    ...(displayMode ? { includeAuth: false } : {}),
+  })
+}
 export function fetchShifts(venueId) {
   return apiRequest(`/api/shifts?venue_id=${encodeURIComponent(venueId)}`)
 }
@@ -85,13 +141,23 @@ export function checkOut() {
 }
 
 export async function fetchOrders() {
-  const rows = await apiRequest('/api/orders')
+  const rows = await apiRequest('/api/kds/queue')
   if (!Array.isArray(rows)) throw new Error('The orders endpoint returned an unexpected response.')
   return rows
 }
-export function updateBackendKitchenStatus(orderId, kitchenStatus) {
-  return apiRequest(`/api/orders/${encodeURIComponent(orderId)}`, {
-    method: 'PATCH', body: { kitchen_status: kitchenStatus },
+export async function fetchDisplayOrders(venueId) {
+  const rows = await apiRequest(`/api/kds/display/queue?venue_id=${encodeURIComponent(venueId)}`, { includeAuth: false })
+  if (!Array.isArray(rows)) throw new Error('The display queue endpoint returned an unexpected response.')
+  return rows
+}
+export function updateBackendKitchenStatus(orderId, kitchenStatus, displayMode = false, venueId) {
+  const path = displayMode
+    ? `/api/kds/display/orders/${encodeURIComponent(orderId)}/status`
+    : `/api/kds/orders/${encodeURIComponent(orderId)}/status`
+  return apiRequest(path, {
+    method: 'PATCH',
+    body: { kitchen_status: kitchenStatus, ...(displayMode ? { venue_id: venueId } : {}) },
+    ...(displayMode ? { includeAuth: false } : {}),
   })
 }
 
@@ -115,12 +181,14 @@ function mapApiOrder(order) {
     id: String(item.id ?? `${id}-${index + 1}`),
     name: item.name || String(item.item_name || item),
     quantity: Number(item.quantity) > 0 ? Number(item.quantity) : 1,
-    prepMins: Number(item.prep_mins || item.prepMins) || 8,
+    prepMins: Number(item.prep_mins || item.prepMins) || 15,
     station: stationFromApi(item.station),
     checked: false,
     note: item.note || '',
+    allergy: typeof item.allergy === 'string' ? item.allergy : '',
   }))
   const tableNumber = location.tableNumber || order.table_number
+  const seatNumber = location.seatNumber || location.seat_number
   const roomNumber = location.roomNumber || (String(order.table_number || '').match(/^Room\s+(.+)$/i) || [])[1]
   const orderType = String(order.order_type || '').toUpperCase()
   const service = orderType === 'ROOM_SERVICE' ? 'Room Service'
@@ -131,19 +199,52 @@ function mapApiOrder(order) {
     source: order.source || 'Customer', service,
     location: service === 'Room Service' ? `Room ${roomNumber || ''}`.trim()
       : service === 'Takeaway' ? `Pickup${location.pickupReference ? ` · ${location.pickupReference}` : ''}`
-        : `Table ${tableNumber || ''}`.trim(),
-    zone: location.zone || '', guest: order.customer_name || 'Guest',
+        : `Table ${tableNumber || ''}${seatNumber ? ` · Seat ${seatNumber}` : ''}`.trim(),
+    tableNumber: tableNumber || '',
+    seatNumber: seatNumber || '',
+    roomNumber: roomNumber || '',
+    pickupReference: location.pickupReference || '',
+    zone: location.zone || '', guest: order.customer_name || '',
     ageSeconds: Number.isFinite(createdAt) ? Math.max(0, Math.floor((Date.now() - createdAt) / 1000)) : 0,
-    slaSeconds: 720, items,
+    createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+    slaSeconds: items.reduce((longest, item) => Math.max(longest, item.prepMins * 60), 0) || 900,
+    items,
     notes: items.map((item) => item.note).filter(Boolean),
   }
 }
-export function replaceOrdersFromApi(rows, venueId) {
-  const activeOrders = rows.filter((order) => String(order.venue_id) === String(venueId)
+export function replaceOrdersFromApi(rows, venueId, highlightNew = false) {
+  const previousOrders = state.orders.filter((order) => order.venueId === String(venueId))
+  const previousById = new Map(previousOrders.map((order) => [order.id, order]))
+  const eligibleRows = rows.filter((order) => String(order.venue_id) === String(venueId)
     && ['verified', 'paid'].includes(String(order.payment_status || '').toLowerCase())
+    && String(order.kitchen_status || '').toLowerCase() !== 'waiting_payment'
     && !['completed', 'cancelled'].includes(String(order.kitchen_status || '').toLowerCase()))
-    .map(mapApiOrder)
+  const newlyAddedIds = eligibleRows
+    .filter((order) => !previousById.has(String(order.id)))
+    .map((order) => String(order.id))
+  const newOrderSet = new Set(newlyAddedIds)
+  const now = Date.now()
+  const activeOrders = eligibleRows.map((row) => {
+    const mapped = mapApiOrder(row)
+    const previous = previousById.get(mapped.id)
+    if (previous) {
+      const previousItems = new Map(previous.items.map((item) => [item.id, item]))
+      mapped.items = mapped.items.map((item) => ({
+        ...item,
+        checked: previousItems.get(item.id)?.checked || false,
+      }))
+    }
+    const highlightedUntil = newOrderSet.has(mapped.id) && highlightNew
+      ? now + 12000
+      : previous?.highlightedUntil > now ? previous.highlightedUntil : 0
+    return { ...mapped, highlightedUntil }
+  })
   state.orders = [...state.orders.filter((order) => order.venueId !== String(venueId)), ...activeOrders]
+  emit()
+  return newlyAddedIds
+}
+export function setConnectionStatus(status) {
+  state.connectionStatus = status === 'ONLINE' ? 'ONLINE' : 'OFFLINE'
   emit()
 }
 export function setVenue(venueId) {
@@ -164,8 +265,10 @@ export function setShiftAssignment(type, value) {
 }
 export function setHandoverNotes(notes) { state.handoverNotes = String(notes).slice(0, 500); emit() }
 export function setPreference(name, value) { state.preferences = { ...state.preferences, [name]: value }; emit() }
-export function getOrderSla(order) {
-  const elapsed = order.ageSeconds || 0
+export function getOrderSla(order, now = Date.now()) {
+  const elapsed = Number.isFinite(order.createdAt)
+    ? Math.max(0, Math.floor((now - order.createdAt) / 1000))
+    : order.ageSeconds || 0
   const remaining = order.slaSeconds - elapsed
   return { elapsed, remaining, level: remaining < 0 ? 'overdue' : remaining < 180 ? 'dueSoon' : 'onTime' }
 }
@@ -182,7 +285,7 @@ export function toggleItem(orderId, itemId) {
 }
 export function markReady(id) {
   const order = state.orders.find((item) => item.id === String(id))
-  if (!order || !order.items.every((item) => item.checked)) return false
+  if (!order) return false
   updateLocalOrder(id, (item) => ({ ...item, status: 'READY' }))
   return true
 }
@@ -198,11 +301,7 @@ export function acknowledgeOrderUpdate() { return false }
 export function addTestOrder() { return false }
 export function simulateOrderModification() { return false }
 export function simulateOrderCancellation() { return false }
-export function toggleInventoryOut() {}
-export function markInventoryRead() {}
 function updateLocalOrder(id, transform) {
   state.orders = state.orders.map((order) => order.id === String(id) ? transform(order) : order)
   emit()
 }
-export function startConnectionMonitor() { return () => {} }
-export function startOrderClock() { return () => {} }

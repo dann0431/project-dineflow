@@ -20,6 +20,19 @@ const navItems = [
 const categories = [{ id: 'all', labelKey: 'all' }, ...foodCategories];
 const formatMoney = (amount, language) => language === 'am' ? `${amount.toLocaleString()} ብር` : `ETB ${amount.toLocaleString()}`;
 const orderSteps = ['SENT_TO_KITCHEN', 'PREPARING', 'READY', 'COMPLETED'];
+const defaultDiningZones = ['Main Hall', 'VIP Lounge', 'Patio'];
+const defaultDiningTables = Array.from({ length: 10 }, (_, index) => `Table ${index + 1}`);
+const getDiningZones = (tables) => {
+  const zones = [...new Set(tables.filter((table) => table.type === 'table').map((table) => table.zone).filter(Boolean))];
+  return zones.length ? zones : defaultDiningZones;
+};
+const getDiningTableOptions = (tables, zone) => {
+  const availableTables = tables.filter((table) => table.type === 'table');
+  if (!availableTables.length) {
+    return defaultDiningTables.map((name, index) => ({ id: `demo-${index + 1}`, name, type: 'table', zone, occupied: false }));
+  }
+  return availableTables.filter((table) => !table.zone || table.zone === zone);
+};
 
 function Modal({ title, children, onClose, wide = false }) {
   useEffect(() => {
@@ -75,7 +88,7 @@ function App() {
     const query = new URLSearchParams(window.location.search);
     return {
       orderType: query.get('room') ? 'ROOM_SERVICE' : query.get('table') ? 'DINE_IN' : 'TAKEAWAY',
-      zone: query.get('zone') || 'Zone A · Main Hall',
+      zone: query.get('zone') || 'Main Hall',
       tableNumber: query.get('table') || '',
       seatNumber: '',
       roomNumber: query.get('room') || '',
@@ -100,6 +113,7 @@ function App() {
   const [profileMessage, setProfileMessage] = useState('');
   const [appMessage, setAppMessage] = useState('');
   const [menuNotice, setMenuNotice] = useState('');
+  const [menuVenueId, setMenuVenueId] = useState('');
 
   const t = (key) => translate(language, key);
   const isAmharic = language === 'am';
@@ -136,21 +150,53 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([restApi.getVenues(), restApi.getMenu()]).then(([venueRows, items]) => {
-      if (!Array.isArray(venueRows) || !Array.isArray(items)) throw new Error('A live endpoint returned an unexpected response.');
+    restApi.getVenues().then((venueRows) => {
+      if (!Array.isArray(venueRows)) throw new Error('The venues endpoint returned an unexpected response.');
       if (!active) return;
       setVenues(venueRows);
-      setMenuItems(items);
       const requestedVenue = new URLSearchParams(window.location.search).get('venue');
       const nextVenueId = venueRows.some((venue) => String(venue.id) === requestedVenue)
         ? requestedVenue : String(venueRows[0]?.id || '');
       if (nextVenueId) setVenueId(nextVenueId);
-      setMenuNotice(venueRows.length && items.length ? '' : 'No live venues or menu items are available.');
+      setMenuNotice(venueRows.length ? '' : 'No live venues are available.');
     }).catch((error) => {
       if (active) setMenuNotice(`Live menu unavailable: ${error.message}`);
     });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (!venueId) return undefined;
+    setMenuVenueId('');
+    const syncMenu = async () => {
+      try {
+        const items = await restApi.getMenu(venueId);
+        if (!Array.isArray(items)) throw new Error('The menu endpoint returned an unexpected response.');
+        if (!active) return;
+        setMenuItems(items);
+        setMenuVenueId(venueId);
+        setMenuNotice(items.length ? '' : 'No live menu items are available for this venue.');
+      } catch (error) {
+        if (active) {
+          setMenuVenueId(venueId);
+          setMenuNotice(`Live menu unavailable: ${error.message}`);
+        }
+      }
+    };
+    syncMenu();
+    const interval = window.setInterval(syncMenu, 10000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [venueId]);
+
+  useEffect(() => {
+    if (menuVenueId === venueId && category !== 'all' && !venueMenu.some((item) => item.category === category)) {
+      setCategory('all');
+    }
+  }, [menuVenueId, venueId, venueMenu, category]);
 
   useEffect(() => {
     let active = true;
@@ -160,11 +206,55 @@ function App() {
       if (!Array.isArray(orders) || !Array.isArray(tables)) throw new Error('A live endpoint returned an unexpected response.');
       setOrders(orders);
       setVenueTables(tables);
+      const zones = getDiningZones(tables);
+      setLocation((current) => {
+        const zone = zones.includes(current.zone) ? current.zone : zones[0];
+        const tableOptions = getDiningTableOptions(tables, zone);
+        return {
+          ...current,
+          zone,
+          tableNumber: tableOptions.some((table) => table.name === current.tableNumber) ? current.tableNumber : '',
+        };
+      });
     }).catch((error) => {
-      if (active) setMenuNotice(`Could not load live orders or tables: ${error.message}`);
+      if (active) {
+        setVenueTables([]);
+        setLocation((current) => ({
+          ...current,
+          zone: defaultDiningZones.includes(current.zone) ? current.zone : defaultDiningZones[0],
+          tableNumber: defaultDiningTables.includes(current.tableNumber) ? current.tableNumber : '',
+        }));
+        setMenuNotice(`Could not load live orders or tables: ${error.message}`);
+      }
     });
     return () => { active = false; };
   }, [authSession?.token, venueId]);
+
+  useEffect(() => {
+    if (!authSession?.token) return undefined;
+    let active = true;
+    let lastError = '';
+    const syncOrders = async () => {
+      try {
+        const rows = await restApi.getCustomerOrders();
+        if (!Array.isArray(rows)) throw new Error('The orders endpoint returned an unexpected response.');
+        if (active) {
+          setOrders(rows);
+          lastError = '';
+        }
+      } catch (error) {
+        if (active && lastError !== error.message) {
+          lastError = error.message;
+          setMenuNotice(`Live order sync failed: ${error.message}`);
+        }
+      }
+    };
+    const interval = window.setInterval(syncOrders, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [authSession?.token]);
 
   function changeLanguage(next) {
     setLanguage(next);
@@ -177,8 +267,19 @@ function App() {
     clearCart();
     setVenueId(nextId);
     setCategory('all');
+    setSearch('');
     setActivePage('menu');
-    setLocation((current) => ({ ...current, roomNumber: '', tableNumber: '' }));
+    setVenueTables([]);
+    setLocation((current) => ({
+      ...current,
+      orderType: current.orderType === 'ROOM_SERVICE' && nextVenue.type !== 'hotel' ? 'DINE_IN' : current.orderType,
+      zone: defaultDiningZones[0],
+      roomNumber: '',
+      tableNumber: '',
+      seatNumber: '',
+      locationNote: '',
+    }));
+    setFormError('');
     setToast(isAmharic ? 'ቦታ ተቀይሯል። የትዕዛዝ ቅርጫት ተጠርጓል።' : 'Venue changed. Your cart has been cleared.');
   }
 
@@ -830,7 +931,7 @@ function CartPanel({ cart, totals, venue, language, t, location, setLocation, on
         <div className="cart-lines">{cart.map((item) => <div className="cart-line" key={item.id}><div className="cart-line-image"><img src={item.image} alt="" /></div><div className="cart-line-details"><strong>{language === 'am' ? item.nameAm : item.name}</strong><span>{formatMoney(item.price * item.quantity, language)}</span><input value={item.note || ''} onChange={(event) => onNote(item.id, event.target.value)} placeholder={t('notes')} aria-label={`${t('notes')} for ${item.name}`} /></div><div className="quantity-control small-quantity"><button onClick={() => onQuantity(item, -1)} aria-label={`Remove ${item.name}`}><Minus size={13} /></button><span>{item.quantity}</span><button onClick={() => onQuantity(item, 1)} aria-label={`Add ${item.name}`}><Plus size={13} /></button></div></div>)}</div>
         <div className="location-config"><div className="location-heading"><MapPin size={16} /><strong>{t('location')}</strong></div>
           <div className="order-type-tabs">{[['DINE_IN', 'dineIn'], ...(venue.type === 'hotel' ? [['ROOM_SERVICE', 'roomService']] : []), ['TAKEAWAY', 'takeaway']].map(([value, key]) => <button key={value} className={orderType === value ? 'type-active' : ''} onClick={() => setType(value)}>{t(key)}</button>)}</div>
-          {orderType === 'DINE_IN' && <div className="location-fields"><label>{t('zone')}<select value={location.zone} onChange={(event) => setLocation((current) => ({ ...current, zone: event.target.value }))}><option value="">Select zone</option>{[...new Set(venueTables.filter((table) => table.type === 'table').map((table) => table.zone).filter(Boolean))].map((zone) => <option key={zone}>{zone}</option>)}</select></label><label>{t('table')}<select value={location.tableNumber} onChange={(event) => setLocation((current) => ({ ...current, tableNumber: event.target.value }))}><option value="">Select table</option>{venueTables.filter((table) => table.type === 'table').map((table) => <option key={table.id} value={table.name} disabled={table.occupied}>{table.name}{table.occupied ? ` · ${t('tableOccupied')}` : ''}</option>)}</select></label><label>{t('seat')}<input value={location.seatNumber} onChange={(event) => setLocation((current) => ({ ...current, seatNumber: event.target.value }))} placeholder="e.g. 2" /></label><label>{t('locationNote')}<input value={location.locationNote} onChange={(event) => setLocation((current) => ({ ...current, locationNote: event.target.value }))} /></label></div>}
+          {orderType === 'DINE_IN' && <div className="location-fields"><label>{t('zone')}<select value={location.zone} onChange={(event) => setLocation((current) => ({ ...current, zone: event.target.value, tableNumber: '' }))}><option value="">Select zone</option>{getDiningZones(venueTables).map((zone) => <option key={zone}>{zone}</option>)}</select></label><label>{t('table')}<select value={location.tableNumber} onChange={(event) => setLocation((current) => ({ ...current, tableNumber: event.target.value }))}><option value="">Select table</option>{getDiningTableOptions(venueTables, location.zone).map((table) => <option key={table.id} value={table.name} disabled={table.occupied}>{table.name}{table.occupied ? ` · ${t('tableOccupied')}` : ''}</option>)}</select></label><label>{t('seat')}<input value={location.seatNumber} onChange={(event) => setLocation((current) => ({ ...current, seatNumber: event.target.value }))} placeholder="e.g. 2" /></label><label>{t('locationNote')}<input value={location.locationNote} onChange={(event) => setLocation((current) => ({ ...current, locationNote: event.target.value }))} /></label></div>}
           {orderType === 'ROOM_SERVICE' && <div className="location-fields"><label>{t('room')}<input list={roomOptionsId} value={location.roomNumber} onChange={(event) => setLocation((current) => ({ ...current, roomNumber: event.target.value }))} placeholder="201–210" /><datalist id={roomOptionsId}>{Array.from({ length: 10 }, (_, index) => <option key={index} value={String(201 + index)} />)}</datalist></label><label>{t('locationNote')}<input value={location.locationNote} onChange={(event) => setLocation((current) => ({ ...current, locationNote: event.target.value }))} placeholder="e.g. Please knock" /></label></div>}
           {orderType === 'TAKEAWAY' && <div className="location-fields two-fields"><label>{t('pickupTime')}<select value={location.pickupTime} onChange={(event) => setLocation((current) => ({ ...current, pickupTime: event.target.value }))}><option>As soon as possible</option><option>In 30 minutes</option><option>In 45 minutes</option><option>In 1 hour</option></select></label><label>{t('pickupReference')}<input value={location.pickupReference} onChange={(event) => setLocation((current) => ({ ...current, pickupReference: event.target.value }))} /></label><label>{t('pickupNote')}<input value={location.locationNote} onChange={(event) => setLocation((current) => ({ ...current, locationNote: event.target.value }))} /></label></div>}
         </div>
@@ -846,12 +947,13 @@ function CartPanel({ cart, totals, venue, language, t, location, setLocation, on
 function CheckoutModal({ venue, cart, totals, location, setLocation, paymentMethod, setPaymentMethod, paymentPhone, setPaymentPhone, paymentEmail, setPaymentEmail, error, paymentState, onSubmit, onComplete, t, language }) {
   const [qrScanned, setQrScanned] = useState(false);
   const roomOptionsId = useId();
+  const diningTables = getDiningTableOptions(venueTables, location.zone);
   return (
     <div className="checkout-modal-content">
       {paymentState === 'success' ? <div className="payment-success"><div className="success-check"><Check size={30} /></div><span className="section-kicker">ORDER CONFIRMED</span><h3>{t('orderSent')}</h3><p>{error ? 'Order saved locally; server sync needs attention.' : t('paymentSuccess')}</p>{error && <p className="form-error" role="alert">{error}</p>}<div className="success-summary"><span>{cart.reduce((sum, item) => sum + item.quantity, 0)} items · {venue.name}</span><strong>{formatMoney(totals.total, language)}</strong></div><button className="primary-button full-button" onClick={onComplete}>{t('currentOrder')} <ArrowRight size={17} /></button></div> : <>
         <div className="checkout-summary"><div className="checkout-items">{cart.map((item) => <div key={item.id}><span>{item.quantity} × {language === 'am' ? item.nameAm : item.name}</span><strong>{formatMoney(item.quantity * item.price, language)}</strong></div>)}</div><div className="checkout-total"><span>{t('total')}</span><strong>{formatMoney(totals.total, language)}</strong></div></div>
         <div className="checkout-detail-columns">
-          <div className="checkout-column"><h3><MapPin size={17} /> {t('location')}</h3><div className="checkout-location-summary">{location.orderType === 'DINE_IN' ? `${location.zone} · Table ${location.tableNumber || '—'}${location.seatNumber ? ` · Seat ${location.seatNumber}` : ''}${location.locationNote ? ` · ${location.locationNote}` : ''}` : location.orderType === 'ROOM_SERVICE' ? `Room ${location.roomNumber || '—'}${location.locationNote ? ` · ${location.locationNote}` : ''}` : `Takeaway · ${location.pickupTime} · ${location.pickupReference}${location.locationNote ? ` · ${location.locationNote}` : ''}`}</div>{location.orderType === 'DINE_IN' && <label className="checkout-select-label">{t('table')}<select value={location.tableNumber} onChange={(event) => setLocation((current) => ({ ...current, tableNumber: event.target.value }))}><option value="">Select table</option>{venueTables.filter((table) => table.type === 'table').map((table) => <option value={table.name} disabled={table.occupied} key={table.id}>{table.name}{table.occupied ? ` · ${t('tableOccupied')}` : ''}</option>)}</select></label>}{location.orderType === 'ROOM_SERVICE' && <label className="checkout-select-label">{t('room')}<select value={location.roomNumber} onChange={(event) => setLocation((current) => ({ ...current, roomNumber: event.target.value }))}><option value="">Select room</option>{venueTables.filter((table) => table.type === 'room').map((table) => <option key={table.id} value={table.name} disabled={table.occupied}>{table.name}</option>)}</select></label>}</div>
+          <div className="checkout-column"><h3><MapPin size={17} /> {t('location')}</h3><div className="checkout-location-summary">{location.orderType === 'DINE_IN' ? `${location.zone} · Table ${location.tableNumber || '—'}${location.seatNumber ? ` · Seat ${location.seatNumber}` : ''}${location.locationNote ? ` · ${location.locationNote}` : ''}` : location.orderType === 'ROOM_SERVICE' ? `Room ${location.roomNumber || '—'}${location.locationNote ? ` · ${location.locationNote}` : ''}` : `Takeaway · ${location.pickupTime} · ${location.pickupReference}${location.locationNote ? ` · ${location.locationNote}` : ''}`}</div>{location.orderType === 'DINE_IN' && <label className="checkout-select-label">{t('table')}<select value={location.tableNumber} onChange={(event) => setLocation((current) => ({ ...current, tableNumber: event.target.value }))}><option value="">Select table</option>{diningTables.map((table) => <option value={table.name} disabled={table.occupied} key={table.id}>{table.name}{table.occupied ? ` · ${t('tableOccupied')}` : ''}</option>)}</select></label>}{location.orderType === 'ROOM_SERVICE' && <label className="checkout-select-label">{t('room')}<select value={location.roomNumber} onChange={(event) => setLocation((current) => ({ ...current, roomNumber: event.target.value }))}><option value="">Select room</option>{venueTables.filter((table) => table.type === 'room').map((table) => <option key={table.id} value={table.name} disabled={table.occupied}>{table.name}</option>)}</select></label>}</div>
           <div className="checkout-column"><h3><CreditCard size={17} /> {t('payment')}</h3><div className="payment-methods">{[['TELEBIRR', 'telebirr', '☎'], ['CHAPA', 'chapa', '↗'], ['SCAN_QR', 'scanQr', '▦'], ['PAY_AT_VENUE', location.orderType === 'DINE_IN' ? 'payAtTable' : location.orderType === 'ROOM_SERVICE' ? 'payAtRoom' : 'payAtCounter', '◉']].map(([value, key, icon]) => <button key={value} className={`payment-option${paymentMethod === value ? ' payment-selected' : ''}`} onClick={() => setPaymentMethod(value)}><span className="payment-icon">{icon}</span>{t(key)}<span className="radio-indicator" /></button>)}</div>
             {paymentMethod === 'TELEBIRR' && <label className="checkout-select-label">{t('paymentPhone')}<input type="tel" inputMode="numeric" value={paymentPhone} onChange={(event) => setPaymentPhone(event.target.value)} placeholder="09XXXXXXXX" /></label>}
             {paymentMethod === 'CHAPA' && <label className="checkout-select-label">{t('email')}<input type="email" value={paymentEmail} onChange={(event) => setPaymentEmail(event.target.value)} placeholder="you@example.com" /></label>}
@@ -873,13 +975,21 @@ function OrdersPage({ orders, venues: venueList, t, language, activeOrder, onTra
   const visibleOrders = tab === 'active' ? orders.filter((order) => !['COMPLETED', 'CANCELLED'].includes(order.status)) : orders.filter((order) => ['COMPLETED', 'CANCELLED'].includes(order.status));
   const steps = [{ state: 'SENT_TO_KITCHEN', label: t('received') }, { state: 'PREPARING', label: t('preparing') }, { state: 'READY', label: t('ready') }, { state: 'COMPLETED', label: t('served') }];
   const activeProgress = activeOrder ? orderSteps.indexOf(activeOrder.status) : -1;
+  const statusLabel = (status) => ({
+    WAITING_PAYMENT: t('paymentWaiting'),
+    SENT_TO_KITCHEN: t('received'),
+    PREPARING: t('preparing'),
+    READY: t('ready'),
+    COMPLETED: t('served'),
+    CANCELLED: t('cancelled'),
+  })[status] || status.replaceAll('_', ' ');
   return (
     <section className="page-section orders-page"><div className="page-heading"><span className="section-kicker">YOUR DINEFLOW</span><h1>{t('orders')}</h1><p>Keep an eye on every delicious moment.</p></div>
       <div className="orders-tabs"><button className={tab === 'active' ? 'tab-active' : ''} onClick={() => setTab('active')}>Active orders</button><button className={tab === 'past' ? 'tab-active' : ''} onClick={() => setTab('past')}>{t('pastOrders')}</button></div>
       {!visibleOrders.length ? <div className="orders-empty"><PackageCheck size={31} /><strong>{t('noOrders')}</strong><span>Once you place an order, we’ll keep it right here.</span></div> : <div className="orders-layout">
-        <div className="orders-list">{visibleOrders.map((order) => <button key={order.id} className={`order-list-card${activeOrder?.id === order.id ? ' order-selected' : ''}`} onClick={() => onTrack(order.id)}><div className="order-card-top"><span className={`order-status status-${order.status.toLowerCase()}`}>{order.status.replaceAll('_', ' ')}</span><span>{new Date(order.createdAt).toLocaleDateString()}</span></div><strong>{venueList.find((venue) => venue.id === order.venueId)?.name}</strong><span>{order.items.reduce((sum, item) => sum + item.quantity, 0)} items · {formatMoney(order.total, language)}</span><span className="order-card-id">{order.id}</span></button>)}</div>
-        {activeOrder && <article className="order-detail-card"><div className="order-detail-head"><div><span className="section-kicker">{activeOrder.id}</span><h2>{venueList.find((venue) => venue.id === activeOrder.venueId)?.name}</h2></div><span className={`order-status status-${activeOrder.status.toLowerCase()}`}>{activeOrder.status.replaceAll('_', ' ')}</span></div>
-          {activeOrder.status !== 'CANCELLED' ? <div className="order-progress">{steps.map((step, index) => <div key={step.state} className={`progress-step${index <= activeProgress ? ' progress-done' : ''}`}><span className="progress-circle">{index < activeProgress ? <Check size={14} /> : index + 1}</span><span>{step.label}</span></div>)}</div> : <div className="cancelled-banner"><X size={17} /> Order cancelled {activeOrder.refundStatus === 'REFUND_INITIATED' && '· Refund initiated'}</div>}
+        <div className="orders-list">{visibleOrders.map((order) => <button key={order.id} className={`order-list-card${activeOrder?.id === order.id ? ' order-selected' : ''}`} onClick={() => onTrack(order.id)}><div className="order-card-top"><span className={`order-status status-${order.status.toLowerCase()}`}>{statusLabel(order.status)}</span><span>{new Date(order.createdAt).toLocaleDateString()}</span></div><strong>{venueList.find((venue) => venue.id === order.venueId)?.name}</strong><span>{order.items.reduce((sum, item) => sum + item.quantity, 0)} items · {formatMoney(order.total, language)}</span><span className="order-card-id">{order.id}</span></button>)}</div>
+        {activeOrder && <article className="order-detail-card"><div className="order-detail-head"><div><span className="section-kicker">{activeOrder.id}</span><h2>{venueList.find((venue) => venue.id === activeOrder.venueId)?.name}</h2></div><span className={`order-status status-${activeOrder.status.toLowerCase()}`}>{statusLabel(activeOrder.status)}</span></div>
+          {activeOrder.status === 'WAITING_PAYMENT' ? <div className="payment-waiting-banner">{t('paymentWaiting')}</div> : activeOrder.status !== 'CANCELLED' ? <div className="order-progress">{steps.map((step, index) => <div key={step.state} className={`progress-step${index <= activeProgress ? ' progress-done' : ''}`}><span className="progress-circle">{index < activeProgress ? <Check size={14} /> : index + 1}</span><span>{step.label}</span></div>)}</div> : <div className="cancelled-banner"><X size={17} /> Order cancelled {activeOrder.refundStatus === 'REFUND_INITIATED' && '· Refund initiated'}</div>}
           <div className="order-location-box"><span><MapPin size={15} /> {t('location')}</span><strong>{locationDescription(activeOrder.location)}</strong></div>
           <div className="order-detail-items">{activeOrder.items.map((item) => <div key={item.id}><span>{item.quantity} × {language === 'am' ? item.nameAm : item.name}{item.note && <small>{item.note}</small>}</span><strong>{formatMoney(item.price * item.quantity, language)}</strong></div>)}</div><div className="order-total-line"><span>{t('total')}</span><strong>{formatMoney(activeOrder.total, language)}</strong></div>
           <div className="order-detail-actions">{activeOrder.status === 'SENT_TO_KITCHEN' ? <><button className="outline-button" onClick={() => onEdit(activeOrder)}>{t('modify')}</button><button className="text-danger-button" onClick={() => onCancel(activeOrder)}>{t('cancelOrder')}</button></> : activeOrder.status !== 'CANCELLED' && <p className="locked-message"><Clock3 size={15} /> {t('editLocked')}</p>}{['DINE_IN', 'ROOM_SERVICE'].includes(activeOrder.location.orderType) && activeOrder.status !== 'CANCELLED' && <><button className="outline-button" onClick={() => onRequest(activeOrder, 'ASSISTANCE')}>{t('staff')}</button><button className="outline-button" onClick={() => onRequest(activeOrder, 'BILL')}>{t('bill')}</button></>}{activeOrder.status === 'COMPLETED' && <button className="primary-button reorder-button" onClick={() => onReorder(activeOrder)}>{t('orderAgain')} <ArrowRight size={15} /></button>}</div>

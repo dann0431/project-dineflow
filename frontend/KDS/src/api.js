@@ -1,4 +1,5 @@
-export const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://project-dineflow.onrender.com';
+export const API_BASE_URL = import.meta.env.VITE_API_URL
+  || (import.meta.env.DEV ? 'http://localhost:5000' : 'https://project-dineflow.onrender.com');
 const SESSION_KEY = 'dineflow-kds-auth-v1';
 
 export function getToken() {
@@ -22,10 +23,10 @@ export function clearSession() {
   localStorage.removeItem(SESSION_KEY);
 }
 
-export async function apiRequest(path, { method = 'GET', body } = {}) {
+export async function apiRequest(path, { method = 'GET', body, includeAuth = true } = {}) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const token = getToken();
+  const token = includeAuth ? getToken() : '';
   if (token) headers.Authorization = `Bearer ${token}`;
   const response = await fetch(`${API_BASE_URL.replace(/\/$/, '')}${path}`, {
     method, headers, cache: 'no-store',

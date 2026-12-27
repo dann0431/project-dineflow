@@ -3,7 +3,7 @@ import { QRCodeSVG } from 'qrcode.react'
 import {
   Activity, ArrowUpRight, Bell, ChefHat, ChevronDown, ChevronLeft,
   ChevronRight, CircleDollarSign, Clock3, CookingPot, Download, Ellipsis, Eye,
-  FileChartColumnIncreasing, LayoutDashboard, LogOut, MapPin,
+  FileChartColumnIncreasing, LayoutDashboard, LogOut, MapPin, Package,
   Plus, Search, Settings, ShoppingBag, SlidersHorizontal, Sparkles, Users, Utensils, MessageSquare,
   X, Check, QrCode,
 } from 'lucide-react'
@@ -18,7 +18,7 @@ import { t } from './i18n/translations.js'
 const money = (amount) => `ETB ${Number(amount || 0).toLocaleString('en-ET', { maximumFractionDigits: 0 })}`
 const stationKey = (station) => ({ 'Hot Kitchen': 'hotKitchen', Grill: 'grill', 'Cold & Bar': 'coldBar', 'Bakery & Injera': 'bakery' })[station] || station
 const statusClass = (status) => status.toLowerCase().replaceAll('_', '-')
-const statusKey = (status) => ({ SENT_TO_KITCHEN: 'statusSent', PREPARING: 'statusPreparing', READY: 'statusReady', COMPLETED: 'statusCompleted', CANCELLED: 'statusCancelled' })[status]
+const statusKey = (status) => ({ WAITING_PAYMENT: 'statusAwaitingPayment', SENT_TO_KITCHEN: 'statusSent', PREPARING: 'statusPreparing', READY: 'statusReady', COMPLETED: 'statusCompleted', CANCELLED: 'statusCancelled' })[status]
 const orderTypeKey = (type) => ({ 'Dine-In': 'dineIn', 'Room Service': 'roomService', Takeaway: 'takeaway' })[type]
 const localDate = () => {
   const date = new Date()
@@ -34,6 +34,7 @@ function App() {
   const [notice, setNotice] = useState('')
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [modal, setModal] = useState(null)
+  const [stockNotifications, setStockNotifications] = useState([])
   const [filter, setFilter] = useState('All')
   const [search, setSearch] = useState('')
   const [dashboardDate, setDashboardDate] = useState(localDate)
@@ -100,6 +101,79 @@ function App() {
     return () => { active = false }
   }, [session, activeVenueId])
 
+  useEffect(() => {
+    if (!session || !activeVenueId) return undefined
+    let active = true
+    let lastError = ''
+    const syncOrders = async () => {
+      try {
+        const apiVenueId = getApiVenueId(activeVenueId)
+        const rows = await restaurantApi.getOrders(apiVenueId)
+        if (!Array.isArray(rows)) throw new Error('The orders endpoint returned an unexpected response.')
+        if (!active) return
+        replaceOrdersForVenue(activeVenueId, rows
+          .filter((order) => Number(order.venue_id) === apiVenueId)
+          .map(mapApiOrder))
+        refresh()
+        lastError = ''
+      } catch (error) {
+        if (active && lastError !== error.message) {
+          lastError = error.message
+          notify(`Live order sync failed: ${error.message}`)
+        }
+      }
+    }
+    const interval = window.setInterval(syncOrders, 5000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [session, activeVenueId])
+
+  useEffect(() => {
+    if (!session || !activeVenueId) {
+      setStockNotifications([])
+      return undefined
+    }
+    setStockNotifications([])
+    let active = true
+    let lastError = ''
+    const syncStockAlerts = async () => {
+      try {
+        const alerts = await restaurantApi.getStockAlerts(getApiVenueId(activeVenueId))
+        if (!Array.isArray(alerts)) throw new Error('The stock alerts endpoint returned an unexpected response.')
+        if (active) {
+          setStockNotifications(alerts)
+          lastError = ''
+        }
+      } catch (error) {
+        if (active && lastError !== error.message) {
+          lastError = error.message
+          notify(`Stock notifications unavailable: ${error.message}`)
+        }
+      }
+    }
+    syncStockAlerts()
+    const interval = window.setInterval(syncStockAlerts, 10000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [session, activeVenueId])
+
+  const acknowledgeStockAlert = async (alertId) => {
+    try {
+      await restaurantApi.acknowledgeStockAlert(alertId, getApiVenueId(activeVenueId))
+      setStockNotifications((current) => current.filter((alert) => String(alert.id) !== String(alertId)))
+      setModal((current) => current?.type === 'notifications'
+        ? { ...current, stockAlerts: (current.stockAlerts || []).filter((alert) => String(alert.id) !== String(alertId)) }
+        : current)
+      notify(tr('alertAcknowledged'))
+    } catch (error) {
+      notify(`Stock alert was not acknowledged: ${error.message}`)
+    }
+  }
+
   const onLogin = async (email, password) => {
     try {
       const loggedIn = await login(email, password)
@@ -131,13 +205,26 @@ function App() {
     }
   }
   const verifyPayment = async (order) => {
+    let updated
     try {
-      const updated = await restaurantApi.verifyPayment(order.id)
-      updateOrder(order.id, mapApiOrder(updated))
+      updated = await restaurantApi.verifyPayment(order.id)
+    } catch (error) {
+      notify(`Payment verification failed: ${error.message}`)
+      return
+    }
+    updateOrder(order.id, mapApiOrder(updated))
+    try {
+      const apiVenueId = getApiVenueId(order.venueId)
+      const menuRows = await restaurantApi.getMenu(apiVenueId)
+      if (!Array.isArray(menuRows)) throw new Error('The menu endpoint returned an unexpected response.')
+      replaceMenuForVenue(order.venueId, menuRows
+        .filter((entry) => Number(entry.venue_id) === apiVenueId)
+        .map((entry) => mapApiMenuItem(entry, order.venueId)))
       refresh()
       notify(tr('saved'))
     } catch (error) {
-      notify(`Payment verification failed: ${error.message}`)
+      refresh()
+      notify(`Payment was verified, but stock refresh failed: ${error.message}`)
     }
   }
   const saveMenuEntry = async (form, item, venueId, close) => {
@@ -156,7 +243,7 @@ function App() {
       const saved = item?.id && /^\d+$/.test(String(item.id))
         ? await restaurantApi.updateMenuItem(item.id, payload)
         : await restaurantApi.createMenuItem(payload)
-      saveMenuItem(mapApiMenuItem(saved, venueId), venueId)
+      saveMenuItem(mapApiMenuItem(saved, venueId, item || {}), venueId)
       refresh()
       notify(tr('saved'))
     } catch (error) {
@@ -184,6 +271,26 @@ function App() {
       notify(tr('saved'))
     } catch (error) {
       notify(`Menu item was not removed: ${error.message}`)
+    }
+  }
+  const restockMenuEntry = async (item) => {
+    const entered = window.prompt(tr('restockPrompt'), '1')
+    if (entered === null) return
+    if (!/^[1-9]\d*$/.test(entered) || !Number.isSafeInteger(Number(entered)) || Number(entered) > 2147483647) {
+      notify(tr('invalidRestock'))
+      return
+    }
+    try {
+      await restaurantApi.restockMenuItem(item.id, Number(entered))
+      const apiVenueId = getApiVenueId(item.venueId)
+      const menuRows = await restaurantApi.getMenu(apiVenueId)
+      replaceMenuForVenue(item.venueId, menuRows
+        .filter((entry) => Number(entry.venue_id) === apiVenueId)
+        .map((entry) => mapApiMenuItem(entry, item.venueId)))
+      refresh()
+      notify(tr('restocked'))
+    } catch (error) {
+      notify(`Stock restock failed: ${error.message}`)
     }
   }
   const saveStaffMember = async (person, venueId) => {
@@ -222,8 +329,10 @@ function App() {
   }
   const readyOrders = dashboardOrders.filter((order) => order.status === 'READY')
   const activeOrders = dashboardOrders.filter((order) => ['SENT_TO_KITCHEN', 'PREPARING', 'READY'].includes(order.status))
-  const revenue = dashboardOrders.filter((order) => order.status !== 'CANCELLED').reduce((sum, order) => sum + Number(order.total), 0)
-  const alerts = data.items.filter((item) => item.venueId === activeVenueId && !item.available)
+  const revenue = dashboardOrders
+    .filter((order) => ['verified', 'paid'].includes(order.paymentStatus) && order.status !== 'CANCELLED')
+    .reduce((sum, order) => sum + Number(order.total), 0)
+  const alerts = data.items.filter((item) => item.venueId === activeVenueId && ['low', 'out'].includes(item.stockStatus))
 
   if (!session) return <Login language={language} setLanguage={setLanguage} tr={tr} onLogin={onLogin} notice={notice} />
   if (!venue) return <div className="login-screen"><div className="login-panel"><h2>Loading live venues…</h2>{notice && <p className="login-error">{notice}</p>}</div></div>
@@ -271,14 +380,14 @@ function App() {
           <div className="breadcrumb"><span>{venue.venueName}</span><ChevronRight size={14} /><strong>{nav.find((item) => item.id === page)?.label}</strong></div>
           <div className="topbar-actions">
             <div className="language-toggle"><button className={language === 'EN' ? 'active' : ''} onClick={() => setLanguage('EN')}>EN</button><button className={language === 'AM' ? 'active' : ''} onClick={() => setLanguage('AM')}>አማ</button></div>
-            <button className="icon-button notification-button" title={tr('notifications')} onClick={() => setModal({ type: 'notifications', orders: orders.filter((order) => ['READY', 'CANCELLED'].includes(order.status)) })}><Bell size={18} /><i /></button>
+            <button className="icon-button notification-button" title={tr('notifications')} onClick={() => setModal({ type: 'notifications', orders: orders.filter((order) => ['READY', 'CANCELLED'].includes(order.status)), stockAlerts: stockNotifications })}><Bell size={18} />{stockNotifications.length > 0 && <span className="notification-count">{stockNotifications.length}</span>}</button>
             <span className="topbar-divider" />
             <button className="top-user" onClick={signOut}><span className="user-avatar small">MB</span><span>{session.user.name}</span><ChevronDown size={15} /></button>
           </div>
         </header>
         <main className="content">
           {page === 'dashboard' && <Dashboard tr={tr} venue={venue} orders={dashboardOrders} readyOrders={readyOrders} activeOrders={activeOrders} revenue={revenue} alerts={alerts} dashboardDate={dashboardDate} onPickDate={() => setModal({ type: 'date-picker', date: dashboardDate, onSelect: setDashboardDate })} onServe={(id) => updateOneOrder(id, { status: 'COMPLETED' })} setPage={setPage} />}
-          {page === 'menu' && <MenuPage tr={tr} language={language} items={data.items.filter((item) => item.venueId === activeVenueId)} venueId={activeVenueId} search={search} setSearch={setSearch} refresh={refresh} notify={notify} setModal={setModal} onToggle={toggleMenuEntry} onDelete={removeMenuEntry} />}
+          {page === 'menu' && <MenuPage tr={tr} language={language} items={data.items.filter((item) => item.venueId === activeVenueId)} venueId={activeVenueId} search={search} setSearch={setSearch} refresh={refresh} notify={notify} setModal={setModal} onToggle={toggleMenuEntry} onDelete={removeMenuEntry} onRestock={restockMenuEntry} />}
           {page === 'orders' && <OrdersPage tr={tr} orders={orders} filter={filter} setFilter={setFilter} search={search} setSearch={setSearch} updateOrder={updateOneOrder} verifyPayment={verifyPayment} setModal={setModal} />}
           {page === 'feedback' && <FeedbackPage tr={tr} language={language} feedback={data.feedback.filter((entry) => entry.venueId === activeVenueId)} search={search} setSearch={setSearch} />}
           {page === 'staff' && <StaffPage tr={tr} staff={data.staff.filter((person) => person.venueId === activeVenueId)} shifts={shifts.filter((shift) => Number(shift.venue_id) === getApiVenueId(activeVenueId))} venue={venue} venueId={activeVenueId} setModal={setModal} />}
@@ -286,7 +395,7 @@ function App() {
           {page === 'settings' && <SettingsPage key={venue.venueId} tr={tr} venue={venue} staff={data.staff.filter((person) => person.venueId === activeVenueId)} onSave={async (settings) => { await saveVenueSettings(venue.venueId, settings); refresh(); notify(tr('saved')) }} onStaffChange={() => { throw new Error('Staff activation is not available through the live API.') }} onManageRoster={() => setPage('staff')} />}
         </main>
       </div>
-      {modal && <Modal modal={modal} setModal={setModal} data={data} tr={tr} activeVenueId={activeVenueId} changeVenue={changeVenue} refresh={refresh} notify={notify} updateOrder={updateOneOrder} saveMenuEntry={saveMenuEntry} saveStaffMember={saveStaffMember} saveVenueSettings={saveVenueSettings} setPage={setPage} setFilter={setFilter} />}
+      {modal && <Modal modal={modal} setModal={setModal} data={data} tr={tr} activeVenueId={activeVenueId} changeVenue={changeVenue} refresh={refresh} notify={notify} updateOrder={updateOneOrder} saveMenuEntry={saveMenuEntry} saveStaffMember={saveStaffMember} saveVenueSettings={saveVenueSettings} setPage={setPage} setFilter={setFilter} onAcknowledgeStockAlert={acknowledgeStockAlert} />}
       {notice && <div className="toast"><span className="toast-check"><Check size={14} /></span>{notice}</div>}
     </div>
   )
@@ -374,41 +483,101 @@ function Kpi({ icon: Icon, label, value, trend, sub, tone }) {
 }
 function EmptyState({ text }) { return <div className="empty-state"><span><ShoppingBag size={19} /></span>{text}</div> }
 
-function MenuPage({ tr, language, items, venueId, search, setSearch, refresh, notify, setModal, onToggle, onDelete }) {
+function MenuPage({ tr, language, items, venueId, search, setSearch, refresh, notify, setModal, onToggle, onDelete, onRestock }) {
   const [availabilityFilter, setAvailabilityFilter] = useState('all')
+  const [stockMovements, setStockMovements] = useState([])
+  const [stockSyncError, setStockSyncError] = useState('')
+  useEffect(() => {
+    let active = true
+    let lastError = ''
+    const syncStock = async () => {
+      try {
+        const apiVenueId = getApiVenueId(venueId)
+        const [menuRows, movements] = await Promise.all([
+          restaurantApi.getMenu(apiVenueId),
+          restaurantApi.getStockMovements(apiVenueId),
+        ])
+        if (!Array.isArray(menuRows) || !Array.isArray(movements)) {
+          throw new Error('The inventory endpoint returned an unexpected response.')
+        }
+        if (!active) return
+        replaceMenuForVenue(venueId, menuRows
+          .filter((entry) => Number(entry.venue_id) === apiVenueId)
+          .map((entry) => mapApiMenuItem(entry, venueId)))
+        setStockMovements(movements)
+        setStockSyncError('')
+        refresh()
+        lastError = ''
+      } catch (error) {
+        if (active && lastError !== error.message) {
+          lastError = error.message
+          setStockSyncError(error.message)
+        }
+      }
+    }
+    syncStock()
+    const interval = window.setInterval(syncStock, 10000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [venueId])
   const filtered = items.filter((item) => {
     const matchesSearch = `${item.nameEn} ${item.nameAm} ${item.category} ${item.station}`.toLowerCase().includes(search.toLowerCase())
-    const matchesAvailability = availabilityFilter === 'all' || (availabilityFilter === 'available' ? item.available : !item.available)
+    const matchesAvailability = availabilityFilter === 'all' || (availabilityFilter === 'available' ? item.orderable : !item.orderable)
     return matchesSearch && matchesAvailability
   })
+  const stockAlerts = items.filter((item) => ['low', 'out'].includes(item.stockStatus))
   const edit = (item) => setModal({ type: 'menu-form', item, venueId })
   const toggleAvailabilityFilter = () => setAvailabilityFilter((current) => ({ all: 'available', available: 'unavailable', unavailable: 'all' })[current])
   const filterLabel = { all: tr('menuFilter'), available: tr('showAvailable'), unavailable: tr('showUnavailable') }[availabilityFilter]
+  const stockLabel = (status) => ({
+    full: tr('fullStock'),
+    low: tr('lowStock'),
+    out: tr('outOfStock'),
+    untracked: tr('notTracked'),
+  })[status] || tr('notTracked')
+  const movementDate = (value) => new Date(value).toLocaleString(language === 'AM' ? 'am-ET' : 'en-GB', {
+    day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
+  })
   return <>
     <PageHeading eyebrow="CATALOG & ROUTING" title={tr('menu')} subtitle="Manage your menu and send every dish to the right kitchen station." action={<button className="button primary" onClick={() => edit(null)}><Plus size={17} />{tr('addItem')}</button>} />
-    <div className="menu-summary"><div><span className="summary-icon"><Utensils size={17} /></span><span><strong>{items.length}</strong><small>Total menu items</small></span></div><div><span className="summary-icon summary-green"><Check size={17} /></span><span><strong>{items.filter((item) => item.available).length}</strong><small>Available to order</small></span></div><div><span className="summary-icon summary-amber"><Activity size={17} /></span><span><strong>{items.filter((item) => !item.available).length}</strong><small>86 · Unavailable</small></span></div><div className="routing-note"><span className="pulse-dot green-pulse" /> KDS station routing is active</div></div>
+    <div className="menu-summary"><div><span className="summary-icon"><Utensils size={17} /></span><span><strong>{items.length}</strong><small>Total menu items</small></span></div><div><span className="summary-icon summary-green"><Check size={17} /></span><span><strong>{items.filter((item) => item.orderable).length}</strong><small>Available to order</small></span></div><div><span className="summary-icon summary-amber"><Activity size={17} /></span><span><strong>{stockAlerts.length}</strong><small>{tr('lowStockAlerts')}</small></span></div><div className="routing-note"><span className="pulse-dot green-pulse" /> KDS station routing is active</div></div>
     <section className="panel table-panel">
       <div className="table-toolbar"><div><h2>Menu items</h2><span>{filtered.length} items configured for your venue</span></div><div className="toolbar-actions"><div className="search-box"><Search size={16} /><input placeholder={tr('search')} value={search} onChange={(event) => setSearch(event.target.value)} /></div><button className={`button secondary compact ${availabilityFilter !== 'all' ? 'filter-active' : ''}`} onClick={toggleAvailabilityFilter} title={tr('menuFilter')}><SlidersHorizontal size={15} />{filterLabel}</button></div></div>
-      <div className="responsive-table"><table><thead><tr><th>ITEM</th><th>{tr('category').toUpperCase()}</th><th>{tr('price').toUpperCase()}</th><th>{tr('station').toUpperCase()}</th><th>{tr('prepMins').toUpperCase()}</th><th>{tr('status').toUpperCase()}</th><th /></tr></thead><tbody>
-        {filtered.map((item) => <tr key={item.id}><td><div className="menu-item-cell"><span className="item-thumbnail">{item.nameEn.slice(0, 1)}</span><span><strong>{language === 'AM' ? item.nameAm : item.nameEn}</strong><small>{language === 'AM' ? item.nameEn : item.nameAm}</small></span></div></td><td><span className="category-tag">{item.category}</span></td><td className="tabular"><strong>{money(item.price)}</strong></td><td><span className="station-cell"><span className="station-indicator" />{tr(stationKey(item.station))}</span></td><td className="tabular">{item.prepMins} min</td><td><span className={`status-pill ${item.available ? 'status-available' : 'status-unavailable'}`}><i />{item.available ? tr('available') : tr('unavailable')}</span></td><td><div className="row-actions"><button title={item.available ? tr('unavailable') : tr('available')} onClick={() => onToggle(item)}><Activity size={16} /></button><button title={tr('edit')} onClick={() => edit(item)}><Settings size={16} /></button><button title={tr('delete')} onClick={() => { if (window.confirm(tr('deleteConfirm'))) onDelete(item) }}><X size={16} /></button></div></td></tr>)}
+      <div className="responsive-table"><table><thead><tr><th>ITEM</th><th>{tr('category').toUpperCase()}</th><th>{tr('price').toUpperCase()}</th><th>{tr('station').toUpperCase()}</th><th>{tr('stockQuantity').toUpperCase()}</th><th>{tr('stockStatus').toUpperCase()}</th><th>{tr('status').toUpperCase()}</th><th /></tr></thead><tbody>
+        {filtered.map((item) => <tr key={item.id}><td><div className="menu-item-cell"><span className="item-thumbnail">{item.nameEn.slice(0, 1)}</span><span><strong>{language === 'AM' ? item.nameAm : item.nameEn}</strong><small>{language === 'AM' ? item.nameEn : item.nameAm}</small></span></div></td><td><span className="category-tag">{item.category}</span></td><td className="tabular"><strong>{money(item.price)}</strong></td><td><span className="station-cell"><span className="station-indicator" />{tr(stationKey(item.station))}</span></td><td className="tabular">{item.stockQuantity === null ? tr('notTracked') : item.stockQuantity}</td><td><span className={`stock-badge stock-${item.stockStatus}`}>{stockLabel(item.stockStatus)}</span></td><td><span className={`status-pill ${item.orderable ? 'status-available' : 'status-unavailable'}`}><i />{item.orderable ? tr('available') : tr('unavailable')}</span></td><td><div className="row-actions"><button className="stock-restock-button" title={tr('restock')} onClick={() => onRestock(item)}>{tr('restock')}</button><button title={item.available ? tr('unavailable') : tr('available')} onClick={() => onToggle(item)}><Activity size={16} /></button><button title={tr('edit')} onClick={() => edit(item)}><Settings size={16} /></button><button title={tr('delete')} onClick={() => { if (window.confirm(tr('deleteConfirm'))) onDelete(item) }}><X size={16} /></button></div></td></tr>)}
       </tbody></table>{filtered.length === 0 && <EmptyState text={tr('noItems')} />}</div>
       <div className="table-footer"><span>Showing <strong>{filtered.length}</strong> of <strong>{items.length}</strong> items</span><div className="pagination"><button disabled aria-label="Previous page"><ChevronLeft size={15} /></button><button className="current-page" disabled aria-current="page">1</button><button disabled aria-label="Next page"><ChevronRight size={15} /></button></div></div>
+    </section>
+    <section className="panel content-panel stock-summary-panel">
+      <div className="panel-heading"><div><h2>{tr('lowStockAlerts')}</h2></div><span className="subtle-count">{stockAlerts.length}</span></div>
+      {stockSyncError && <p className="form-error" role="alert">{tr('stockSyncFailed')}: {stockSyncError}</p>}
+      {stockAlerts.length
+        ? <div className="stock-alert-list">{stockAlerts.map((item) => <div className="stock-alert-row" key={item.id}><strong>{language === 'AM' ? item.nameAm : item.nameEn}</strong><span className={`stock-badge stock-${item.stockStatus}`}>{stockLabel(item.stockStatus)}</span><span>{item.stockQuantity === null ? tr('notTracked') : `${tr('stockQuantity')}: ${item.stockQuantity}`}</span><button className="button secondary compact" onClick={() => onRestock(item)}>{tr('restock')}</button></div>)}</div>
+        : <p className="empty-state">{tr('noStockAlerts')}</p>}
+    </section>
+    <section className="panel content-panel stock-summary-panel">
+      <div className="panel-heading"><div><h2>{tr('recentDeductions')}</h2></div><span className="subtle-count">{stockMovements.length}</span></div>
+      {stockMovements.length
+        ? <div className="stock-alert-list">{stockMovements.map((movement) => <div className="stock-alert-row" key={movement.id}><strong>{movement.menu_item_name}</strong><span>{tr('deducted')} {Math.abs(Number(movement.quantity_change))}</span><span>{tr('remaining')}: {movement.quantity_after ?? '—'}</span><span>#{movement.order_id} · {movementDate(movement.created_at)}</span></div>)}</div>
+        : <p className="empty-state">{tr('noDeductions')}</p>}
     </section>
     <div className="info-banner"><div className="info-banner-icon"><ChefHat size={18} /></div><div><strong>Connected to DineFlow Kitchen Display</strong><span>Menu availability, prep time and station assignments sync to KDS order tickets.</span></div><span className="connected-label"><i /> CONNECTED</span></div>
   </>
 }
 
-const orderFilters = ['All', 'SENT_TO_KITCHEN', 'PREPARING', 'READY', 'COMPLETED', 'CANCELLED']
+const orderFilters = ['All', 'WAITING_PAYMENT', 'SENT_TO_KITCHEN', 'PREPARING', 'READY', 'COMPLETED', 'CANCELLED']
 function OrdersPage({ tr, orders, filter, setFilter, search, setSearch, updateOrder, verifyPayment, setModal }) {
   const filtered = orders.filter((order) => (filter === 'All' || order.status === filter) && `${order.id} ${order.customer} ${order.location} ${order.type} ${order.source}`.toLowerCase().includes(search.toLowerCase()))
-  const filterLabels = { All: tr('all'), SENT_TO_KITCHEN: tr('sent'), PREPARING: tr('preparing'), READY: tr('ready'), COMPLETED: tr('completed'), CANCELLED: tr('cancelled') }
+  const filterLabels = { All: tr('all'), WAITING_PAYMENT: tr('statusAwaitingPayment'), SENT_TO_KITCHEN: tr('sent'), PREPARING: tr('preparing'), READY: tr('ready'), COMPLETED: tr('completed'), CANCELLED: tr('cancelled') }
   return <>
     <PageHeading eyebrow="SERVICE OPERATIONS" title={tr('orders')} subtitle="Track every order from the kitchen pass to the table or guest room." action={<button className="button secondary" onClick={() => setModal({ type: 'floor' })}><MapPin size={16} />{tr('tablesRooms')}</button>} />
     <div className="order-stats"><div><span className="stat-label">IN PROGRESS</span><strong>{orders.filter((item) => ['SENT_TO_KITCHEN', 'PREPARING'].includes(item.status)).length}</strong></div><div><span className="stat-label">READY TO SERVE</span><strong className="green-text">{orders.filter((item) => item.status === 'READY').length}</strong></div><div><span className="stat-label">COMPLETED TODAY</span><strong>{orders.filter((item) => item.status === 'COMPLETED').length}</strong></div><div><span className="stat-label">CANCELLED</span><strong className="red-text">{orders.filter((item) => item.status === 'CANCELLED').length}</strong></div></div>
     <section className="panel table-panel orders-panel">
       <div className="order-filter-row"><div className="filter-tabs">{orderFilters.map((entry) => <button key={entry} className={filter === entry ? 'active' : ''} onClick={() => setFilter(entry)}>{filterLabels[entry]}</button>)}</div><div className="search-box order-search"><Search size={16} /><input placeholder={tr('search')} value={search} onChange={(event) => setSearch(event.target.value)} /></div></div>
       <div className="responsive-table"><table><thead><tr><th>{tr('orderId').toUpperCase()}</th><th>{tr('customer').toUpperCase()}</th><th>{tr('orderType').toUpperCase()}</th><th>TABLE / ROOM</th><th>{tr('source').toUpperCase()}</th><th>{tr('total').toUpperCase()}</th><th>{tr('status').toUpperCase()}</th><th>{tr('actions').toUpperCase()}</th></tr></thead><tbody>
-        {filtered.map((order) => <tr key={order.id}><td><strong className="order-number">{order.id}</strong><small className="cell-sub">{order.createdAt} · {order.items.length} item{order.items.length !== 1 ? 's' : ''}</small></td><td><div className="customer-cell"><span className="customer-avatar">{order.customer.split(' ').map((part) => part[0]).slice(0, 2).join('')}</span>{order.customer}</div></td><td><span className={`type-tag type-${order.type.toLowerCase().replace(' ', '-')}`}>{tr(orderTypeKey(order.type))}</span></td><td><strong>{order.location}</strong><small className="cell-sub">{order.zone}</small></td><td>{order.source === 'QR Web' ? tr('qrWeb') : tr('mobileApp')}</td><td className="tabular"><strong>{money(order.total)}</strong></td><td><span className={`status-pill order-status ${statusClass(order.status)}`}><i />{tr(statusKey(order.status))}</span></td><td><div className="row-actions">{order.paymentStatus === 'pending' && <button title={tr('verifyPayment')} onClick={() => verifyPayment(order)}><CircleDollarSign size={16} /></button>}{order.status === 'READY' && <button className="mini-serve" title={tr('serve')} onClick={() => updateOrder(order.id, { status: 'COMPLETED' })}><Check size={15} /></button>}        <button title={tr('editOrder')} onClick={() => setModal({ type: 'order-edit', order })}><Settings size={16} /></button>{!['COMPLETED', 'CANCELLED'].includes(order.status) && <button title={tr('markCancelled')} onClick={() => updateOrder(order.id, { status: 'CANCELLED' })}><X size={16} /></button>}</div></td></tr>)}
+        {filtered.map((order) => <tr key={order.id}><td><strong className="order-number">{order.id}</strong><small className="cell-sub">{order.createdAt} · {order.items.length} item{order.items.length !== 1 ? 's' : ''}</small></td><td><div className="customer-cell"><span className="customer-avatar">{order.customer.split(' ').map((part) => part[0]).slice(0, 2).join('')}</span>{order.customer}</div></td><td><span className={`type-tag type-${order.type.toLowerCase().replace(' ', '-')}`}>{tr(orderTypeKey(order.type))}</span></td><td><strong>{order.location}</strong><small className="cell-sub">{order.zone}</small></td><td>{order.source === 'QR Web' ? tr('qrWeb') : tr('mobileApp')}</td><td className="tabular"><strong>{money(order.total)}</strong></td><td><span className={`status-pill order-status ${statusClass(order.status)}`}><i />{tr(statusKey(order.status))}</span></td><td><div className="row-actions">{order.paymentStatus === 'pending' && <button title={tr('verifyPayment')} onClick={() => verifyPayment(order)}><CircleDollarSign size={16} /></button>}{order.status === 'READY' && <button className="mini-serve" title={tr('serve')} onClick={() => updateOrder(order.id, { status: 'COMPLETED' })}><Check size={15} /></button>}{order.status !== 'WAITING_PAYMENT' && <button title={tr('editOrder')} onClick={() => setModal({ type: 'order-edit', order })}><Settings size={16} /></button>}{!['COMPLETED', 'CANCELLED'].includes(order.status) && <button title={tr('markCancelled')} onClick={() => updateOrder(order.id, { status: 'CANCELLED' })}><X size={16} /></button>}</div></td></tr>)}
       </tbody></table>{filtered.length === 0 && <EmptyState text={tr('noOrders')} />}</div>
       <div className="table-footer"><span>Showing <strong>{filtered.length}</strong> order{filtered.length !== 1 ? 's' : ''}</span><span className="kds-connected"><i /> Syncing with Kitchen Display</span></div>
     </section>
@@ -590,11 +759,19 @@ function SettingsPage({ tr, venue, staff, onSave, onStaffChange, onManageRoster 
   </>
 }
 
-function Modal({ modal, setModal, data, tr, activeVenueId, changeVenue, refresh, notify, updateOrder, saveMenuEntry, saveStaffMember, saveVenueSettings, setPage, setFilter }) {
+function Modal({ modal, setModal, data, tr, activeVenueId, changeVenue, refresh, notify, updateOrder, saveMenuEntry, saveStaffMember, saveVenueSettings, setPage, setFilter, onAcknowledgeStockAlert }) {
   const close = () => setModal(null)
   if (modal.type === 'venue') return <ModalFrame close={close} title={tr('switchVenue')}><div className="venue-options">{data.venues.map((venue) => <button className={`venue-option ${venue.venueId === activeVenueId ? 'selected' : ''}`} key={venue.venueId} onClick={() => { changeVenue(venue.venueId); close() }}><span className="venue-avatar">{venue.type === 'hotel' ? 'H' : 'D'}</span><span><strong>{venue.venueName}</strong><small>{venue.type === 'hotel' ? 'Hotel' : 'Restaurant'} · {venue.venueId}</small></span>{venue.venueId === activeVenueId && <Check size={18} />}</button>)}</div></ModalFrame>
   if (modal.type === 'date-picker') return <DatePickerModal date={modal.date} onSelect={modal.onSelect} close={close} tr={tr} />
-  if (modal.type === 'notifications') return <ModalFrame close={close} title={tr('notificationsTitle')}><div className="notification-list">{modal.orders.length ? modal.orders.map((order) => <button className="notification-row" key={order.id} onClick={() => { setPage('orders'); setFilter(order.status); close() }}><span className={`notification-mark ${statusClass(order.status)}`}><Bell size={15} /></span><span><strong>{order.status === 'READY' ? `${order.location} · ${tr('statusReady')}` : `${order.id} · ${tr(statusKey(order.status))}`}</strong><small>{order.customer} · {order.createdAt}</small></span><ChevronRight size={15} /></button>) : <EmptyState text={tr('noNotifications')} />}</div></ModalFrame>
+  if (modal.type === 'notifications') {
+    const stockAlerts = modal.stockAlerts || []
+    const orders = modal.orders || []
+    return <ModalFrame close={close} title={tr('notificationsTitle')}><div className="notification-list">
+      {stockAlerts.length > 0 && <section className="notification-group"><h3>{tr('stockNotifications')}</h3>{stockAlerts.map((alert) => <button className="notification-row" key={`stock-${alert.id}`} onClick={() => onAcknowledgeStockAlert(alert.id)}><span className={`notification-mark ${alert.alert_type === 'out' ? 'cancelled' : 'preparing'}`}><Package size={15} /></span><span><strong>{alert.menu_item_name} · {tr(alert.alert_type === 'out' ? 'outOfStock' : 'lowStock')}</strong><small>{alert.stock_quantity === null ? tr('notTracked') : `${tr('remaining')}: ${alert.stock_quantity}`} · {new Date(alert.created_at).toLocaleString()}</small></span><span className="notification-acknowledge">{tr('acknowledgeAlert')}</span></button>)}</section>}
+      {orders.length > 0 && <section className="notification-group"><h3>{tr('orderNotifications')}</h3>{orders.map((order) => <button className="notification-row" key={order.id} onClick={() => { setPage('orders'); setFilter(order.status); close() }}><span className={`notification-mark ${statusClass(order.status)}`}><Bell size={15} /></span><span><strong>{order.status === 'READY' ? `${order.location} · ${tr('statusReady')}` : `${order.id} · ${tr(statusKey(order.status))}`}</strong><small>{order.customer} · {order.createdAt}</small></span><ChevronRight size={15} /></button>)}</section>}
+      {!stockAlerts.length && !orders.length && <EmptyState text={tr('noNotifications')} />}
+    </div></ModalFrame>
+  }
   if (modal.type === 'help') return <ModalFrame close={close} title={tr('helpTitle')}><div className="help-modal-content"><div className="help-modal-icon"><Sparkles size={20} /></div><p>{tr('helpBody')}</p><button className="button primary" onClick={close}>{tr('close')}</button></div></ModalFrame>
   if (modal.type === 'qr-list') return <ModalFrame close={close} title={tr('qrCodes')}><div className="qr-list">{modal.spaces.map((space) => <button key={space.id} onClick={() => setModal({ type: 'qr', space, occupied: space.occupied })}><QrCode size={16} /><span><strong>{space.label}</strong><small>{space.zone}</small></span><ChevronRight size={15} /></button>)}</div></ModalFrame>
   if (modal.type === 'menu-form') return <MenuForm item={modal.item} venueId={modal.venueId || activeVenueId} close={close} tr={tr} onSave={saveMenuEntry} />

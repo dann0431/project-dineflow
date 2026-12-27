@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import ProtectedSuperAdminRoute from './routes/ProtectedSuperAdminRoute.jsx';
 import { useAuth } from './context/AuthContext.jsx';
 import { getData, subscribe, createVenue as createLocalVenue, updateVenue as updateLocalVenue, setVenueStatus, updateSubscriptionStatus, deleteVenue, recordPayment, updateTicket, addTicketMessage, saveSettings, savePlan, deletePlan, markNotificationRead, markAllNotificationsRead, resetDemoData, resetAdminPassword } from './services/localDataService.js';
-import { API_BASE_URL, createPlatformVenue, deletePlatformVenue, getPlatformData, updatePlatformVenue } from './services/platformApi.js';
+import { API_BASE_URL, createPlatformVenue, deletePlatformVenue, getPlatformBilling, getPlatformData, getPlatformSettings, updatePlatformSettings, updatePlatformVenue, updateVenueSubscription } from './services/platformApi.js';
 import { getSavedLanguage, getTranslation, saveLanguage } from './i18n/translations.js';
 import StatusBadge from './components/common/StatusBadge.jsx';
 import VenueAvatar from './components/common/VenueAvatar.jsx';
@@ -136,15 +136,15 @@ function App() {
     })
     : [];
   const platformVenues = liveVenues;
-  const liveAudit = (platformData?.audit || []).map((entry) => ({
+  const liveAudit = Array.isArray(platformData?.audit) ? platformData.audit.map((entry) => ({
     id: String(entry.id),
     action: entry.action,
     target: entry.entity_id || entry.entity_type || '',
-    actor: String(entry.actor_user_id || 'System'),
+    actor: entry.actor_name || String(entry.actor_user_id || 'System'),
     date: entry.created_at ? String(entry.created_at).slice(0, 10) : '',
     time: entry.created_at ? new Date(entry.created_at).toLocaleTimeString() : '',
     detail: typeof entry.details === 'string' ? entry.details : JSON.stringify(entry.details || {}),
-  }));
+  })) : null;
   const platformView = { ...data, venues: platformVenues, audit: liveAudit };
 
   return (
@@ -171,17 +171,17 @@ function App() {
               <div className="global-search"><span>⌕</span><input aria-label="Global search" placeholder={t('search')} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && query) goTo('venues'); }} /><kbd>⌘ K</kbd></div>
               <div className="notification-wrap"><button className="icon-button notification-button" aria-label="Notifications" onClick={() => setNotificationOpen(!notificationOpen)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>{unread > 0 && <i>{unread}</i>}</button>{notificationOpen && <NotificationDropdown data={data} onRead={(id) => markNotificationRead(id)} onReadAll={markAllNotificationsRead} onClose={() => setNotificationOpen(false)} />}</div>
               <button className="language-toggle" onClick={() => { const next = language === 'en' ? 'am' : 'en'; setLanguage(next); saveLanguage(next); }} title={t('language')}>{language === 'en' ? <><b>EN</b><span>|</span> አማ</> : <>EN <span>|</span><b>አማ</b></>}</button>
-              <button className="profile-chip" onClick={() => setModal({ type: 'profile' })}><span className="avatar">{initials(user.user?.name || user.name || 'Super Admin')}</span><span className="profile-name"><b>{user.user?.name || user.name || 'Super Admin'}</b><small>Super Admin</small></span><span className="chevron">⌄</span></button>
+              <button className="profile-chip" onClick={() => setModal({ type: 'profile' })}><span className="avatar">{initials(user?.user?.name || user?.name || 'Super Admin')}</span><span className="profile-name"><b>{user?.user?.name || user?.name || 'Super Admin'}</b><small>Super Admin</small></span><span className="chevron">⌄</span></button>
             </div>
           </header>
           <div className="page-scroll"><div className="page-content">
-            {activePage === 'overview' && <Overview data={platformView} platformOrders={platformData?.orders} t={t} language={language} dateRange={dateRange} setDateRange={setDateRange} onNavigate={goTo} onRegister={() => setModal({ type: 'register' })} />}
+            {activePage === 'overview' && <Overview data={platformView} platformOrders={platformData?.orders} greetingName={user?.user?.name?.trim() || user?.name?.trim() || 'Super Admin'} t={t} language={language} dateRange={dateRange} setDateRange={setDateRange} onNavigate={goTo} onRegister={() => setModal({ type: 'register' })} />}
             {activePage === 'venues' && <Venues data={platformView} t={t} query={query} setQuery={setQuery} onCreate={() => setModal({ type: 'register' })} onSelect={(venue) => { setSelected(venue); setModal({ type: 'venue' }); }} />}
-            {activePage === 'billing' && <UnavailablePage title="Subscriptions & Billing" message="Billing, invoices, and subscription plans are not exposed by the live backend. No local or demo billing records are shown." />}
+            {activePage === 'billing' && <BillingPage />}
             {activePage === 'analytics' && <LiveAnalytics data={platformView} orders={platformData?.orders || []} t={t} onSelect={(venue) => { setSelected(venue); setModal({ type: 'venue' }); }} />}
             {activePage === 'support' && <LiveFeedback data={platformView} feedback={platformData?.feedback} t={t} query={query} setQuery={setQuery} />}
-            {activePage === 'settings' && <UnavailablePage title="System Settings" message="Platform-wide settings are not exposed by the live backend, so this page does not offer local-only save actions." />}
-            {activePage === 'audit' && <Audit data={data} t={t} query={query} setQuery={setQuery} />}
+            {activePage === 'settings' && <SettingsPage />}
+            {activePage === 'audit' && <Audit data={platformView} t={t} query={query} setQuery={setQuery} />}
           </div></div>
           <footer className="page-footer"><span>© {new Date().getFullYear()} DineFlow Technologies</span><span><i className={`status-dot ${platformData?.errors?.length ? 'amber-dot' : 'green-dot'}`} /> {platformData?.errors?.length ? 'Backend sync incomplete' : 'Live backend data'}</span><span>Platform administration</span></footer>
         </main>
@@ -255,7 +255,7 @@ function usageScore(venue, venues, weights) {
   );
 }
 
-function Overview({ data, platformOrders, t, language, dateRange, setDateRange, onNavigate, onRegister }) {
+function Overview({ data, platformOrders, greetingName, t, language, dateRange, setDateRange, onNavigate, onRegister }) {
   const total = data.venues.length;
   const active = data.venues.filter((venue) => venue.status === 'Active').length;
   const orders = Array.isArray(platformOrders) ? platformOrders : [];
@@ -269,7 +269,7 @@ function Overview({ data, platformOrders, t, language, dateRange, setDateRange, 
     { label: 'Registered users', value: users, icon: '♙', tone: 'purple', note: 'From live user records', trend: 'neutral' },
   ];
   return <>
-    <SectionHeading t={t} eyebrow={new Date().toLocaleDateString(language === 'am' ? 'am-ET' : 'en', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).toUpperCase()} title={t('welcome')} subtitle="Live platform activity from the Render API and Neon database." action={<button className="button button-primary" onClick={onRegister}>＋ {t('register')}</button>} />
+    <SectionHeading t={t} eyebrow={new Date().toLocaleDateString(language === 'am' ? 'am-ET' : 'en', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).toUpperCase()} title={`${t('welcome')}, ${greetingName}`} subtitle="Live platform activity from the Render API and Neon database." action={<button className="button button-primary" onClick={onRegister}>＋ {t('register')}</button>} />
     <div className="kpi-grid">{kpis.map((item) => <MetricCard item={item} key={item.label} />)}</div>
     <section className="panel data-panel"><div className="table-toolbar"><div><h2>Recent platform orders</h2><p>Latest orders returned by the live API</p></div><button className="text-link" onClick={() => onNavigate('venues')}>View venues →</button></div>{!platformOrders && <div className="empty-state"><b>Orders are unavailable</b><p>Check the backend sync error above.</p></div>}{orders.length > 0 && <div className="table-scroll"><table><thead><tr><th>ORDER</th><th>VENUE</th><th>CUSTOMER</th><th>STATUS</th><th>TOTAL</th><th>CREATED</th></tr></thead><tbody>{orders.slice(0, 10).map((order) => <tr key={order.id}><td>#{order.id}</td><td>{data.venues.find((venue) => venue.databaseId === Number(order.venue_id))?.name || `Venue ${order.venue_id}`}</td><td>{order.customer_name || 'Customer'}</td><td>{order.kitchen_status || '—'}</td><td>{currency(order.total_etb)}</td><td>{order.created_at ? new Date(order.created_at).toLocaleString() : '—'}</td></tr>)}</tbody></table></div>}{platformOrders && !orders.length && <div className="empty-state"><b>No live orders found</b></div>}</section>
   </>;
@@ -389,6 +389,186 @@ function UnavailablePage({ title, message }) {
   </section>;
 }
 
+function BillingPage() {
+  const [billing, setBilling] = useState(null);
+  const [forms, setForms] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [savingId, setSavingId] = useState(null);
+  const [success, setSuccess] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    getPlatformBilling()
+      .then((result) => { if (active) setBilling(result); })
+      .catch((reason) => { if (active) setError(reason.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const formFor = (venue) => forms[venue.venue_id] || {
+    plan_name: venue.plan_name || '',
+    status: venue.status || '',
+    monthly_price_etb: venue.monthly_price_etb ?? '',
+    billing_cycle: venue.billing_cycle || '',
+    next_billing_date: venue.next_billing_date ? String(venue.next_billing_date).slice(0, 10) : '',
+  };
+  const setField = (venueId, field, value) => {
+    setForms((current) => ({
+      ...current,
+      [venueId]: { ...formFor(billing.subscriptions.find((row) => row.venue_id === venueId)), [field]: value },
+    }));
+    setSuccess('');
+  };
+  const save = async (event, venue) => {
+    event.preventDefault();
+    const form = formFor(venue);
+    setSavingId(venue.venue_id);
+    setError('');
+    setSuccess('');
+    try {
+      await updateVenueSubscription(venue.venue_id, {
+        ...form,
+        monthly_price_etb: Number(form.monthly_price_etb),
+        next_billing_date: form.next_billing_date || null,
+      });
+      setBilling(await getPlatformBilling());
+      setForms((current) => {
+        const next = { ...current };
+        delete next[venue.venue_id];
+        return next;
+      });
+      setSuccess(`Subscription saved for ${venue.venue_name}.`);
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setSavingId(null);
+    }
+  };
+  const formatEtb = (value) =>
+    `ETB ${Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  return <>
+    <SectionHeading eyebrow="REVENUE OPERATIONS" title="Subscriptions & Billing" subtitle="Live subscription records and monthly recurring value from the platform database." />
+    {loading && <div className="panel empty-state">Loading live billing records…</div>}
+    {error && <div className="form-alert" role="alert">{error}<button className="text-link" onClick={() => { setError(''); setLoading(true); getPlatformBilling().then(setBilling).catch((reason) => setError(reason.message)).finally(() => setLoading(false)); }}> Retry</button></div>}
+    {success && <div className="inline-success" role="status">{success}</div>}
+    {billing && <>
+      <div className="billing-kpi-grid">
+        {[
+          ['Active subscriptions', billing.summary.active_count],
+          ['Trial subscriptions', billing.summary.trial_count],
+          ['Past due', billing.summary.past_due_count],
+          ['Monthly recurring', formatEtb(billing.summary.monthly_recurring_etb)],
+        ].map(([label, value]) => <div className="billing-kpi panel" key={label}><small>{label}</small><b>{value}</b><span className="small-note">Live database total</span></div>)}
+      </div>
+      <section className="panel data-panel">
+        <div className="table-toolbar"><div><h2>Venue subscriptions <span className="count-badge">{billing.subscriptions.length}</span></h2><p>Records are saved to the live platform database.</p></div></div>
+        <div className="table-scroll"><table><thead><tr><th>VENUE</th><th>PLAN</th><th>STATUS</th><th>MONTHLY PRICE</th><th>BILLING CYCLE</th><th>NEXT BILLING</th><th>LAST PAID</th><th /></tr></thead><tbody>
+          {billing.subscriptions.map((venue) => {
+            const form = formFor(venue);
+            const formId = `billing-form-${venue.venue_id}`;
+            return <tr key={venue.venue_id}>
+              <td><b>{venue.venue_name}</b><small>Venue #{venue.venue_id}</small></td>
+              <td><select form={formId} required aria-label={`Plan for ${venue.venue_name}`} value={form.plan_name} onChange={(event) => setField(venue.venue_id, 'plan_name', event.target.value)}><option value="">Select plan</option>{['Starter', 'Pro', 'Enterprise'].map((plan) => <option key={plan}>{plan}</option>)}</select></td>
+              <td><select form={formId} required aria-label={`Status for ${venue.venue_name}`} value={form.status} onChange={(event) => setField(venue.venue_id, 'status', event.target.value)}><option value="">Select status</option>{['active', 'trial', 'past_due', 'cancelled'].map((status) => <option key={status}>{status}</option>)}</select></td>
+              <td><label htmlFor={`price-${venue.venue_id}`}>ETB</label><input form={formId} id={`price-${venue.venue_id}`} required type="number" min="0" max="9999999999.99" step="0.01" value={form.monthly_price_etb} onChange={(event) => setField(venue.venue_id, 'monthly_price_etb', event.target.value)} /></td>
+              <td><select form={formId} required aria-label={`Billing cycle for ${venue.venue_name}`} value={form.billing_cycle} onChange={(event) => setField(venue.venue_id, 'billing_cycle', event.target.value)}><option value="">Select cycle</option><option value="monthly">Monthly</option><option value="annual">Annual</option></select></td>
+              <td><input form={formId} aria-label={`Next billing date for ${venue.venue_name}`} type="date" value={form.next_billing_date} onChange={(event) => setField(venue.venue_id, 'next_billing_date', event.target.value)} /></td>
+              <td>{venue.last_paid_at ? new Date(venue.last_paid_at).toLocaleDateString() : '—'}</td>
+              <td><form id={formId} onSubmit={(event) => save(event, venue)}><button className="button button-primary" type="submit" disabled={savingId === venue.venue_id}>{savingId === venue.venue_id ? 'Saving…' : 'Save'}</button></form></td>
+            </tr>;
+          })}
+        </tbody></table></div>
+        {!billing.subscriptions.length && !loading && <div className="empty-state"><b>No live venues found</b><p>There are no venue records to assign subscriptions to.</p></div>}
+      </section>
+    </>}
+  </>;
+}
+
+function SettingsPage() {
+  const [settings, setSettings] = useState(null);
+  const [form, setForm] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  const applySettings = (result) => {
+    setSettings(result.settings);
+    setForm({
+      platform_name: result.settings.platform_name,
+      default_currency: result.settings.default_currency,
+      default_language: result.settings.default_language,
+      support_email: result.settings.support_email || '',
+      maintenance_mode: result.settings.maintenance_mode,
+      allow_new_registrations: result.settings.allow_new_registrations,
+    });
+  };
+  useEffect(() => {
+    let active = true;
+    getPlatformSettings()
+      .then((result) => { if (active) applySettings(result); })
+      .catch((reason) => { if (active) setError(reason.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const setField = (field, value) => {
+    setForm((current) => ({ ...current, [field]: value }));
+    setSuccess('');
+  };
+  const save = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    setSuccess('');
+    try {
+      const result = await updatePlatformSettings(form);
+      applySettings(result);
+      setSuccess('System settings saved.');
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const reload = async () => {
+    setLoading(true);
+    setError('');
+    try { applySettings(await getPlatformSettings()); }
+    catch (reason) { setError(reason.message); }
+    finally { setLoading(false); }
+  };
+
+  return <>
+    <SectionHeading eyebrow="PLATFORM CONFIGURATION" title="System Settings" subtitle="Platform-wide defaults saved in the live database." />
+    {loading && <div className="panel empty-state">Loading live system settings…</div>}
+    {error && <div className="form-alert" role="alert">{error}{!form && <button className="text-link" onClick={reload}> Retry</button>}</div>}
+    {success && <div className="inline-success" role="status">{success}</div>}
+    {form && <form className="settings-layout" onSubmit={save}>
+      <div className="settings-main">
+        <section className="panel settings-card">
+          <div className="settings-card-heading"><span className="settings-icon blue">⚙</span><span><h2>Platform defaults</h2><p>Current configuration from PostgreSQL.</p></span></div>
+          <div className="settings-fields">
+            <label>Platform name<input required maxLength="120" value={form.platform_name} onChange={(event) => setField('platform_name', event.target.value)} /></label>
+            <label>Default currency<select value={form.default_currency} onChange={(event) => setField('default_currency', event.target.value)}>{['ETB', 'USD', 'KES'].map((currencyCode) => <option key={currencyCode}>{currencyCode}</option>)}</select></label>
+            <label>Default language<select value={form.default_language} onChange={(event) => setField('default_language', event.target.value)}><option value="en">English</option><option value="am">Amharic</option></select></label>
+            <label>Support email<input type="email" value={form.support_email} onChange={(event) => setField('support_email', event.target.value)} placeholder="Optional" /></label>
+          </div>
+        </section>
+        <section className="panel settings-card">
+          <div className="settings-card-heading"><span className="settings-icon slate">⌑</span><span><h2>Platform availability</h2><p>These controls are stored settings; they do not themselves enable maintenance mode or registration blocking in other APIs.</p></span></div>
+          <label className="setting-row"><span><b>Maintenance mode</b><small>Stored platform flag; no service behavior is changed by this setting yet.</small></span><input type="checkbox" checked={form.maintenance_mode} onChange={(event) => setField('maintenance_mode', event.target.checked)} /></label>
+          <label className="setting-row"><span><b>Allow new registrations</b><small>Stored platform flag; registration endpoints do not currently enforce it.</small></span><input type="checkbox" checked={form.allow_new_registrations} onChange={(event) => setField('allow_new_registrations', event.target.checked)} /></label>
+          {settings?.updated_at && <p className="small-note">Last updated {new Date(settings.updated_at).toLocaleString()}</p>}
+          <button className="button button-primary" type="submit" disabled={saving || loading}>{saving ? 'Saving…' : 'Save settings'}</button>
+        </section>
+      </div>
+    </form>}
+  </>;
+}
+
 function LiveAnalytics({ data, orders, t, onSelect }) {
   const rows = data.venues.map((venue) => {
     const venueOrders = orders.filter((order) => Number(order.venue_id) === venue.databaseId);
@@ -454,11 +634,12 @@ function Settings({ data, t, onSave, onReset }) {
 
 function Audit({ data, t, query, setQuery }) {
   const [period, setPeriod] = useState('All time');
-  const rows = data.audit.filter((entry) => `${entry.action} ${entry.target} ${entry.actor} ${entry.detail}`.toLowerCase().includes(query.toLowerCase()) && (period === 'All time' || entry.date >= new Date(Date.now() - Number(period.split(' ')[1]) * 86400000).toISOString().slice(0, 10)));
+  const auditRows = Array.isArray(data.audit) ? data.audit : [];
+  const rows = auditRows.filter((entry) => `${entry.action} ${entry.target} ${entry.actor} ${entry.detail}`.toLowerCase().includes(query.toLowerCase()) && (period === 'All time' || entry.date >= new Date(Date.now() - Number(period.split(' ')[1]) * 86400000).toISOString().slice(0, 10)));
   return <>
     <SectionHeading t={t} eyebrow="PLATFORM GOVERNANCE" title="Audit Logs" subtitle="A transparent record of administrative activity across your platform." action={<button className="button button-secondary" onClick={() => window.print()}>⇩ {t('Export logs')}</button>} />
-    <div className="audit-summary panel"><span className="audit-summary-icon">≡</span><span><b>Backend audit events</b><small>Events returned by the live audit-log endpoint.</small></span><strong>{data.audit.length}<small>events returned</small></strong></div>
-    <section className="panel data-panel"><div className="table-toolbar"><div><h2>Activity history <span className="count-badge">{rows.length}</span></h2><p>Administrative events, newest first</p></div><div className="table-filters"><div className="table-search"><span>⌕</span><input placeholder="Search activity..." value={query} onChange={(event) => setQuery(event.target.value)} /></div><select value={period} onChange={(event) => setPeriod(event.target.value)}><option>All time</option><option>Last 7 days</option><option>Last 30 days</option><option>Last 90 days</option></select></div></div><div className="table-scroll"><table><thead><tr><th>EVENT</th><th>TARGET</th><th>DETAILS</th><th>PERFORMED BY</th><th>DATE & TIME</th><th>REFERENCE</th></tr></thead><tbody>{rows.map((entry, index) => <tr key={entry.id}><td><span className={`audit-event-icon event-${index % 4}`}>{['↗', '✓', '⌂', '◌'][index % 4]}</span><b>{entry.action}</b></td><td>{entry.target}</td><td>{entry.detail || '—'}</td><td><span className="audit-actor"><i>AM</i>{entry.actor}</span></td><td>{niceDate(entry.date)}<small>{entry.time}</small></td><td><code>{entry.id}</code></td></tr>)}</tbody></table></div>{rows.length === 0 && <div className="empty-state"><span>⌕</span><b>No audit events found</b><p>Try another search or date range.</p></div>}</section>
+    <div className="audit-summary panel"><span className="audit-summary-icon">≡</span><span><b>Backend audit events</b><small>Events returned by the live audit-log endpoint.</small></span><strong>{auditRows.length}<small>{Array.isArray(data.audit) ? 'events returned' : 'endpoint unavailable'}</small></strong></div>
+    <section className="panel data-panel"><div className="table-toolbar"><div><h2>Activity history <span className="count-badge">{rows.length}</span></h2><p>Administrative events, newest first</p></div><div className="table-filters"><div className="table-search"><span>⌕</span><input placeholder="Search activity..." value={query} onChange={(event) => setQuery(event.target.value)} /></div><select value={period} onChange={(event) => setPeriod(event.target.value)}><option>All time</option><option>Last 7 days</option><option>Last 30 days</option><option>Last 90 days</option></select></div></div>{!Array.isArray(data.audit) ? <div className="empty-state"><b>Audit logs are unavailable</b><p>Check the backend sync error and try again.</p></div> : <><div className="table-scroll"><table><thead><tr><th>EVENT</th><th>TARGET</th><th>DETAILS</th><th>PERFORMED BY</th><th>DATE & TIME</th><th>REFERENCE</th></tr></thead><tbody>{rows.map((entry, index) => <tr key={entry.id}><td><span className={`audit-event-icon event-${index % 4}`}>{['↗', '✓', '⌂', '◌'][index % 4]}</span><b>{entry.action}</b></td><td>{entry.target}</td><td>{entry.detail || '—'}</td><td><span className="audit-actor"><i>{initials(entry.actor)}</i>{entry.actor}</span></td><td>{niceDate(entry.date)}<small>{entry.time}</small></td><td><code>{entry.id}</code></td></tr>)}</tbody></table></div>{rows.length === 0 && <div className="empty-state"><span>⌕</span><b>No audit events found</b><p>Try another search or date range.</p></div>}</>}</section>
     <div className="audit-retention"><span>ⓘ</span>Audit retention and immutability are controlled by the backend.</div>
   </>;
 }

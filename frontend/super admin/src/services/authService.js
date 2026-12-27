@@ -1,10 +1,13 @@
 import { apiRequest, clearSession, getToken, saveSession } from '../api.js'
 
 export async function authenticate(email, password) {
-  const response = await apiRequest('/api/auth/login/super-admin', {
+  const response = await apiRequest('/api/auth/super-admin/login', {
     method: 'POST',
     body: { email, password },
   })
+  if (response?.user?.role !== 'SUPER_ADMIN') {
+    throw new Error('This account does not have Super Admin access.')
+  }
   return saveSession(response)
 }
 

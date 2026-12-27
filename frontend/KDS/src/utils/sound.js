@@ -1,47 +1,32 @@
 let audioContext;
 
-export function playChime() {
+async function playFrequencies(frequencies, type, volume, spacing, duration) {
   const AudioContext = window.AudioContext || window.webkitAudioContext;
-  if (!AudioContext) return;
+  if (!AudioContext) throw new Error('Audio playback is not supported by this browser.');
 
   audioContext = audioContext || new AudioContext();
-  if (audioContext.state === 'suspended') audioContext.resume();
+  if (audioContext.state === 'suspended') await audioContext.resume();
 
-  [880, 1174].forEach((frequency, index) => {
+  frequencies.forEach((frequency, index) => {
     const oscillator = audioContext.createOscillator();
     const gain = audioContext.createGain();
-    const start = audioContext.currentTime + index * 0.13;
-    oscillator.type = 'sine';
+    const start = audioContext.currentTime + index * spacing;
+    oscillator.type = type;
     oscillator.frequency.value = frequency;
     gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.exponentialRampToValueAtTime(0.13, start + 0.025);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.28);
+    gain.gain.exponentialRampToValueAtTime(volume, start + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration - 0.02);
     oscillator.connect(gain);
     gain.connect(audioContext.destination);
     oscillator.start(start);
-    oscillator.stop(start + 0.3);
+    oscillator.stop(start + duration);
   });
 }
 
+export function playChime() {
+  return playFrequencies([880, 1174], 'sine', 0.13, 0.13, 0.3);
+}
+
 export function playAlertChime() {
-  const AudioContext = window.AudioContext || window.webkitAudioContext;
-  if (!AudioContext) return;
-
-  audioContext = audioContext || new AudioContext();
-  if (audioContext.state === 'suspended') audioContext.resume();
-
-  [740, 494, 740].forEach((frequency, index) => {
-    const oscillator = audioContext.createOscillator();
-    const gain = audioContext.createGain();
-    const start = audioContext.currentTime + index * 0.18;
-    oscillator.type = 'triangle';
-    oscillator.frequency.value = frequency;
-    gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.exponentialRampToValueAtTime(0.17, start + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.14);
-    oscillator.connect(gain);
-    gain.connect(audioContext.destination);
-    oscillator.start(start);
-    oscillator.stop(start + 0.16);
-  });
+  return playFrequencies([740, 494, 740], 'triangle', 0.17, 0.18, 0.16);
 }

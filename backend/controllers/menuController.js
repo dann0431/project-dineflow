@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { STOCK_STATUS_SQL } = require('../services/inventoryService');
 
 exports.list = async (req, res, next) => {
   try {
@@ -7,7 +8,22 @@ exports.list = async (req, res, next) => {
       return res.status(400).json({ error: 'venue_id must be a positive integer' });
     }
     const { rows } = await pool.query(
-      'SELECT * FROM menu_items WHERE ($1::bigint IS NULL OR venue_id = $1) ORDER BY id ASC',
+      `SELECT menu.id, menu.restaurant_id, menu.venue_id, menu.name, menu.name_am,
+              menu.category, menu.station, menu.price_etb, menu.prep_mins,
+              menu.available AS menu_available,
+              (menu.available AND (
+                stock.menu_item_id IS NULL OR
+                (stock.status_override IS DISTINCT FROM 'out' AND
+                 (stock.quantity IS NULL OR stock.quantity > 0))
+              )) AS available,
+              menu.image_url, menu.created_at,
+              stock.quantity AS stock_quantity, stock.low_threshold,
+              ${STOCK_STATUS_SQL} AS stock_status
+       FROM menu_items menu
+       LEFT JOIN menu_item_stock stock
+         ON stock.menu_item_id = menu.id AND stock.venue_id = menu.venue_id
+       WHERE ($1::bigint IS NULL OR menu.venue_id = $1)
+       ORDER BY menu.id ASC`,
       [venueId]
     );
     res.json(rows);
@@ -35,15 +51,38 @@ exports.create = async (req, res, next) => {
     if (rawImage !== undefined && rawImage !== null && typeof rawImage !== 'string') {
       return res.status(400).json({ error: 'Menu item image_url must be a string or null' });
     }
-    const { rows } = await pool.query(
-      `INSERT INTO menu_items (venue_id, name, name_am, category, station, price_etb, prep_mins, available, image_url)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-      [venueId, name.trim(), b.name_am ?? b.nameAm ?? null,
-       b.category ?? 'Main', b.station ?? 'Hot kitchen', price,
-       prepMins, b.available ?? true,
-       typeof rawImage === 'string' ? rawImage.trim() || null : null]
-    );
-    res.status(201).json(rows[0]);
+    const client = await pool.connect();
+    let transactionStarted = false;
+    try {
+      await client.query('BEGIN');
+      transactionStarted = true;
+      const { rows } = await client.query(
+        `INSERT INTO menu_items (venue_id, name, name_am, category, station, price_etb, prep_mins, available, image_url)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        [venueId, name.trim(), b.name_am ?? b.nameAm ?? null,
+         b.category ?? 'Main', b.station ?? 'Hot kitchen', price,
+         prepMins, b.available ?? true,
+         typeof rawImage === 'string' ? rawImage.trim() || null : null]
+      );
+      await client.query(
+        'INSERT INTO menu_item_stock (menu_item_id, venue_id, quantity) VALUES ($1, $2, 20)',
+        [rows[0].id, venueId]
+      );
+      await client.query('COMMIT');
+      transactionStarted = false;
+      return res.status(201).json(rows[0]);
+    } catch (err) {
+      if (transactionStarted) {
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackError) {
+          return next(rollbackError);
+        }
+      }
+      return next(err);
+    } finally {
+      client.release();
+    }
   } catch (err) { next(err); }
 };
 

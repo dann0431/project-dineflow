@@ -1,4 +1,5 @@
-export const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://project-dineflow.onrender.com';
+export const API_BASE_URL = import.meta.env.VITE_API_URL
+  || (import.meta.env.DEV ? 'http://localhost:5000' : 'https://project-dineflow.onrender.com');
 const SESSION_KEY = 'dineflow-admin-session-v1';
 
 export function getSession() {

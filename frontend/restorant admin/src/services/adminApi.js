@@ -32,7 +32,19 @@ export function mapApiVenue(venue) {
   }
 }
 
-export function mapApiMenuItem(item, venueId = apiVenueKey(item.venue_id)) {
+export function mapApiMenuItem(item, venueId = apiVenueKey(item.venue_id), previous = {}) {
+  const stockStatus = ['full', 'low', 'out', 'untracked'].includes(String(item.stock_status))
+    ? String(item.stock_status)
+    : previous.stockStatus || 'untracked'
+  const stockQuantity = item.stock_quantity === undefined
+    ? previous.stockQuantity ?? null
+    : item.stock_quantity === null ? null : Number(item.stock_quantity)
+  const available = item.menu_available === undefined ? item.available !== false : item.menu_available !== false
+  const orderable = item.available === undefined
+    ? previous.orderable ?? available
+    : item.menu_available === undefined
+      ? available && stockStatus !== 'out' && stockQuantity !== 0
+      : item.available !== false
   return {
     id: String(item.id),
     venueId: String(venueId),
@@ -42,7 +54,11 @@ export function mapApiMenuItem(item, venueId = apiVenueKey(item.venue_id)) {
     price: Number(item.price_etb),
     station: item.station || KDS_STATIONS[0],
     prepMins: Number(item.prep_mins || 15),
-    available: item.available !== false,
+    available,
+    orderable,
+    stockQuantity,
+    lowThreshold: Number(item.low_threshold ?? previous.lowThreshold ?? 5),
+    stockStatus,
     imageUrl: typeof item.image_url === 'string' ? item.image_url : '',
   }
 }
@@ -71,6 +87,9 @@ export function mapApiOrder(order) {
   const location = type === 'Room Service' ? `Room ${roomNumber || ''}`.trim()
     : type === 'Takeaway' ? `Pickup${locationDetails.pickupReference ? ` · ${locationDetails.pickupReference}` : ''}`
       : `Table ${tableNumber || ''}`.trim()
+  const awaitingPayment = !['verified', 'paid'].includes(paymentStatus)
+    && !['completed', 'cancelled'].includes(kitchenStatus)
+  const status = awaitingPayment ? 'WAITING_PAYMENT' : kitchenStatusMap[kitchenStatus] || 'SENT_TO_KITCHEN'
   return {
     id: String(order.id),
     venueId: apiVenueKey(order.venue_id),
@@ -79,7 +98,7 @@ export function mapApiOrder(order) {
     location,
     zone: locationDetails.zone || '',
     source: order.source === 'Customer' ? 'Mobile App' : order.source || 'QR Web',
-    status: kitchenStatusMap[kitchenStatus] || 'SENT_TO_KITCHEN',
+    status,
     payment: order.payment_method || (paymentStatus === 'verified' ? 'Verified' : 'Pending'),
     paymentStatus,
     total: Number(order.total_etb),
@@ -111,6 +130,16 @@ export const restaurantApi = {
   getMenu: (venueId) => apiRequest(`/api/menu${venueId ? `?venue_id=${encodeURIComponent(venueId)}` : ''}`),
   createMenuItem: (payload) => apiRequest('/api/menu', { method: 'POST', body: payload }),
   updateMenuItem: (id, payload) => apiRequest(`/api/menu/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
+  restockMenuItem: (id, quantity, lowThreshold) => apiRequest(`/api/inventory/${encodeURIComponent(id)}/restock`, {
+    method: 'POST',
+    body: { quantity, ...(lowThreshold === undefined ? {} : { low_threshold: lowThreshold }) },
+  }),
+  getStockAlerts: (venueId) => apiRequest(`/api/inventory/alerts?venue_id=${encodeURIComponent(venueId)}`),
+  acknowledgeStockAlert: (id, venueId) => apiRequest(`/api/inventory/alerts/${encodeURIComponent(id)}/acknowledge`, {
+    method: 'PATCH',
+    body: { venue_id: venueId },
+  }),
+  getStockMovements: (venueId) => apiRequest(`/api/inventory/movements?venue_id=${encodeURIComponent(venueId)}`),
   updateVenue: (id, payload) => apiRequest(`/api/venues/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
   deleteMenuItem: (id) => apiRequest(`/api/menu/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   getShifts: (venueId) => apiRequest(`/api/shifts${venueId ? `?venue_id=${encodeURIComponent(venueId)}` : ''}`),
@@ -173,7 +202,11 @@ export function saveMenuItem(item, venueId) {
   state.items = [normalized, ...state.items.filter((entry) => entry.id !== normalized.id)]
 }
 export function toggleMenuItem(id) {
-  state.items = state.items.map((item) => item.id === String(id) ? { ...item, available: !item.available } : item)
+  state.items = state.items.map((item) => item.id === String(id) ? {
+    ...item,
+    available: !item.available,
+    orderable: !item.available && item.stockStatus !== 'out',
+  } : item)
 }
 export function deleteMenuItem(id) { state.items = state.items.filter((item) => item.id !== String(id)) }
 export function getVenueSpaces(venueId) { return state.spaces.filter((item) => item.venueId === String(venueId)) }
