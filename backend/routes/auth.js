@@ -14,6 +14,7 @@ router.post('/customer/login', c.customerLogin);
 router.post('/admin/login', c.adminLogin);
 router.post('/super-admin/login', c.superAdminLogin);
 router.post('/forgot-password', c.forgotPassword);
+router.post('/verify-reset-code', c.verifyResetCode);
 router.post('/reset-password', c.resetPassword);
 router.post('/kds/login', c.kdsLogin);
 router.post('/kds/pin', c.kdsLogin);

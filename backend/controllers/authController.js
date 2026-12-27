@@ -25,6 +25,240 @@ function hashResetCode(code) {
   return createHash('sha256').update(code).digest('hex');
 }
 
+const ADMIN_RESET_GENERIC_MESSAGE = 'If an eligible account exists, a verification code has been sent.';
+const ADMIN_RESET_IP_WINDOW_MS = 15 * 60 * 1000;
+const ADMIN_RESET_IP_LIMIT = 30;
+const adminResetIpRequests = new Map();
+
+function isAdminResetIpRateLimited(req) {
+  const now = Date.now();
+  if (adminResetIpRequests.size > 2000) {
+    for (const [key, entry] of adminResetIpRequests) {
+      if (entry.expiresAt <= now) adminResetIpRequests.delete(key);
+    }
+  }
+  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+  const bucket = adminResetIpRequests.get(ip);
+  if (!bucket || bucket.expiresAt <= now) {
+    if (adminResetIpRequests.size >= 5000) {
+      adminResetIpRequests.delete(adminResetIpRequests.keys().next().value);
+    }
+    adminResetIpRequests.set(ip, { count: 1, expiresAt: now + ADMIN_RESET_IP_WINDOW_MS });
+    return false;
+  }
+  if (bucket.count >= ADMIN_RESET_IP_LIMIT) return true;
+  bucket.count += 1;
+  return false;
+}
+
+async function withPasswordResetTransaction(work) {
+  const client = await pool.connect();
+  let transactionStarted = false;
+  try {
+    await client.query('BEGIN');
+    transactionStarted = true;
+    const result = await work(client);
+    await client.query('COMMIT');
+    transactionStarted = false;
+    return result;
+  } catch (error) {
+    if (transactionStarted) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        console.error('Password reset rollback failed:', rollbackError.message);
+      }
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+function resetCodeMatches(storedHash, code) {
+  if (typeof storedHash !== 'string' || !/^[a-f0-9]{64}$/.test(storedHash)) return false;
+  return timingSafeEqual(Buffer.from(storedHash, 'hex'), Buffer.from(hashResetCode(code), 'hex'));
+}
+
+async function findActiveRestaurantAdmin(client, email) {
+  const { rows } = await client.query(
+    `SELECT id FROM users
+     WHERE lower(trim(email)) = $1 AND role = 'RESTAURANT_ADMIN' AND active = TRUE
+     LIMIT 2 FOR UPDATE`,
+    [email]
+  );
+  return rows.length === 1 ? rows[0] : null;
+}
+
+async function issueRestaurantAdminResetCode(req, res) {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (isAdminResetIpRateLimited(req) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.json({ message: ADMIN_RESET_GENERIC_MESSAGE });
+  }
+  const emailConfigured = Boolean(process.env.RESEND_API_KEY && process.env.RESET_PASSWORD_FROM_EMAIL);
+  try {
+    const issued = await withPasswordResetTransaction(async (client) => {
+      const user = await findActiveRestaurantAdmin(client, email);
+      if (!user) return null;
+      const { rows: countRows } = await client.query(
+        `SELECT COUNT(*)::int AS request_count
+         FROM password_reset_tokens
+         WHERE user_id = $1 AND created_at > NOW() - INTERVAL '1 hour'`,
+        [user.id]
+      );
+      if (countRows[0].request_count >= 3) return null;
+      if (!emailConfigured && process.env.NODE_ENV === 'production') {
+        return { deliveryUnavailable: true };
+      }
+
+      const code = String(randomInt(0, 1000000)).padStart(6, '0');
+      await client.query(
+        `UPDATE password_reset_tokens SET used_at = NOW()
+         WHERE user_id = $1 AND used_at IS NULL`,
+        [user.id]
+      );
+      const { rows } = await client.query(
+        `INSERT INTO password_reset_tokens (user_id, code_hash, expires_at)
+         VALUES ($1, $2, NOW() + INTERVAL '15 minutes')
+         RETURNING id`,
+        [user.id, hashResetCode(code)]
+      );
+      return { userId: user.id, tokenId: rows[0].id, email, code };
+    });
+
+    if (issued?.deliveryUnavailable) {
+      console.error('Restaurant Admin password reset email delivery is not configured.');
+    } else if (issued) {
+      if (emailConfigured) {
+        try {
+          await sendPasswordResetEmail(issued.email, issued.code);
+        } catch (error) {
+          console.error('Restaurant Admin password reset email delivery failed:', error.message);
+          if (process.env.NODE_ENV === 'production') {
+            try {
+              await pool.query(
+                'UPDATE password_reset_tokens SET used_at = NOW() WHERE id = $1 AND used_at IS NULL',
+                [issued.tokenId]
+              );
+            } catch (invalidateError) {
+              console.error('Could not invalidate undelivered password reset code:', invalidateError.message);
+            }
+          } else {
+            console.info('Restaurant Admin password reset code (non-production):', issued.code);
+          }
+        }
+      } else {
+        console.info('Restaurant Admin password reset code (non-production):', issued.code);
+      }
+    }
+    return res.json({ message: ADMIN_RESET_GENERIC_MESSAGE });
+  } catch (error) {
+    console.error('Restaurant Admin password reset request failed:', error.message);
+    return res.json({ message: ADMIN_RESET_GENERIC_MESSAGE });
+  }
+}
+
+async function verifyRestaurantAdminResetCode(req, res, next) {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Invalid or expired verification code' });
+    }
+
+    const verified = await withPasswordResetTransaction(async (client) => {
+      const user = await findActiveRestaurantAdmin(client, email);
+      if (!user) return false;
+      const { rows } = await client.query(
+        `SELECT id, code_hash, expires_at, attempts
+         FROM password_reset_tokens
+         WHERE user_id = $1 AND used_at IS NULL
+         ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+        [user.id]
+      );
+      const token = rows[0];
+      if (!token || new Date(token.expires_at) <= new Date() || token.attempts >= 5) return false;
+      if (!resetCodeMatches(token.code_hash, code)) {
+        await client.query(
+          `UPDATE password_reset_tokens
+           SET attempts = attempts + 1,
+               used_at = CASE WHEN attempts + 1 >= 5 THEN NOW() ELSE used_at END
+           WHERE id = $1 AND used_at IS NULL AND attempts < 5`,
+          [token.id]
+        );
+        return false;
+      }
+      await client.query(
+        `UPDATE password_reset_tokens
+         SET verified_at = COALESCE(verified_at, NOW())
+         WHERE id = $1 AND used_at IS NULL`,
+        [token.id]
+      );
+      return true;
+    });
+    if (!verified) return res.status(400).json({ error: 'Invalid or expired verification code' });
+    return res.json({ message: 'Verification code verified' });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function resetRestaurantAdminPassword(req, res, next) {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    const password = req.body?.password;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Invalid or expired verification code' });
+    }
+    if (typeof password !== 'string' || password.trim().length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters long' });
+    }
+
+    const reset = await withPasswordResetTransaction(async (client) => {
+      const user = await findActiveRestaurantAdmin(client, email);
+      if (!user) return false;
+      const { rows } = await client.query(
+        `SELECT id, code_hash, expires_at, attempts
+         FROM password_reset_tokens
+         WHERE user_id = $1 AND used_at IS NULL AND verified_at IS NOT NULL
+         ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+        [user.id]
+      );
+      const token = rows[0];
+      if (!token || new Date(token.expires_at) <= new Date() || token.attempts >= 5) return false;
+      if (!resetCodeMatches(token.code_hash, code)) {
+        await client.query(
+          `UPDATE password_reset_tokens
+           SET attempts = attempts + 1,
+               used_at = CASE WHEN attempts + 1 >= 5 THEN NOW() ELSE used_at END
+           WHERE id = $1 AND used_at IS NULL AND attempts < 5`,
+          [token.id]
+        );
+        return false;
+      }
+
+      const passwordHash = await bcrypt.hash(password, 12);
+      const { rows: updatedUsers } = await client.query(
+        `UPDATE users SET password_hash = $1
+         WHERE id = $2 AND role = 'RESTAURANT_ADMIN' AND active = TRUE
+         RETURNING id`,
+        [passwordHash, user.id]
+      );
+      if (!updatedUsers.length) return false;
+      await client.query(
+        'UPDATE password_reset_tokens SET used_at = NOW() WHERE id = $1 AND used_at IS NULL',
+        [token.id]
+      );
+      return true;
+    });
+    if (!reset) return res.status(400).json({ error: 'Invalid or expired verification code' });
+    return res.json({ message: 'Password reset successfully' });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 function phoneLookupValues(phone) {
   const digits = phone.replace(/\D/g, '');
   const values = new Set([digits]);
@@ -135,6 +369,7 @@ exports.adminLogin = (req, res, next) => loginUser(req, res, ['RESTAURANT_ADMIN'
 exports.superAdminLogin = (req, res, next) => loginUser(req, res, ['SUPER_ADMIN'], true).catch(next);
 
 exports.forgotPassword = async (req, res, next) => {
+  if (req.body?.role === 'RESTAURANT_ADMIN') return issueRestaurantAdminResetCode(req, res);
   try {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -179,7 +414,12 @@ exports.forgotPassword = async (req, res, next) => {
   }
 };
 
+exports.verifyResetCode = verifyRestaurantAdminResetCode;
+
 exports.resetPassword = async (req, res, next) => {
+  if (req.body?.role === 'RESTAURANT_ADMIN') {
+    return resetRestaurantAdminPassword(req, res, next);
+  }
   try {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';

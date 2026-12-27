@@ -91,5 +91,15 @@
 .stock-alert-row{min-height:48px;border-top:1px solid #f1f5f9;display:grid;grid-template-columns:minmax(120px,1fr) auto auto auto;align-items:center;gap:12px;color:#64748b;font-size:9px}
 .stock-alert-row>strong{color:#334155;font-size:9px}
 .stock-summary-panel>.empty-state{margin:0;padding:4px 18px 18px;color:#94a3b8;font-size:9px}
+.forgot-password-link,.reset-back-link,.reset-resend-link{border:0;background:none;color:#2563eb;font-size:9px;font-weight:700;cursor:pointer}
+.forgot-password-link{justify-self:center;margin-top:-8px;padding:0}
+.reset-back-link{justify-self:start;padding:0}
+.reset-resend-link{justify-self:center;padding:0}
+.forgot-password-link:hover,.reset-back-link:hover,.reset-resend-link:hover{text-decoration:underline}
+.reset-back-link:disabled,.reset-resend-link:disabled{opacity:.55;cursor:default}
+.admin-password-reset{display:grid;gap:12px}
+.admin-password-reset h2{font-size:27px;letter-spacing:-1px;margin:0;color:#0f172a}
+.admin-password-reset>.muted{margin:0 0 4px;line-height:1.6}
+.admin-password-reset form{display:grid;gap:15px}
 @media(max-width:560px){.settings-form .settings-two-fields,.settings-form .settings-general-fields{grid-template-columns:1fr}.settings-form>.settings-footer{margin:20px -14px -15px}.team-access-heading{align-items:flex-start;flex-direction:column}.sla-preview{gap:6px}}
 @media(max-width:760px){.stock-alert-row{grid-template-columns:1fr auto;gap:7px;padding:8px 0}.stock-alert-row>span:last-of-type{grid-column:1}.stock-alert-row>.button{grid-column:2;grid-row:1 / span 2}}

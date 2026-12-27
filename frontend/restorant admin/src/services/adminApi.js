@@ -123,6 +123,18 @@ export function mapApiFeedback(entry) {
 
 export const restaurantApi = {
   login: (email, password) => apiRequest('/api/auth/login/admin', { method: 'POST', body: { email, password } }),
+  requestAdminPasswordReset: (email) => apiRequest('/api/auth/forgot-password', {
+    method: 'POST',
+    body: { email, role: ADMIN_ROLE },
+  }),
+  verifyAdminPasswordResetCode: (email, code) => apiRequest('/api/auth/verify-reset-code', {
+    method: 'POST',
+    body: { email, code, role: ADMIN_ROLE },
+  }),
+  resetAdminPassword: (email, code, password) => apiRequest('/api/auth/reset-password', {
+    method: 'POST',
+    body: { email, code, password, role: ADMIN_ROLE },
+  }),
   getVenues: () => apiRequest('/api/venues'),
   getOrders: (venueId) => apiRequest(`/api/orders${venueId ? `?venue_id=${encodeURIComponent(venueId)}` : ''}`),
   updateOrderStatus: (id, status) => apiRequest(`/api/orders/${encodeURIComponent(id)}`, { method: 'PATCH', body: { kitchen_status: status.toLowerCase() } }),

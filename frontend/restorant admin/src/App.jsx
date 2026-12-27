@@ -178,8 +178,10 @@ function App() {
     try {
       const loggedIn = await login(email, password)
       setSession(loggedIn); setActiveVenueId(loggedIn.venueId); refresh()
+      return true
     } catch (error) {
       notify(error.message || tr('loginError'))
+      return false
     }
   }
   const changeVenue = (id) => {
@@ -405,6 +407,7 @@ function Login({ language, setLanguage, tr, onLogin, notice }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [resetMode, setResetMode] = useState(false)
   return (
     <div className="login-screen">
       <div className="login-visual">
@@ -420,19 +423,117 @@ function Login({ language, setLanguage, tr, onLogin, notice }) {
         <div className="login-panel-top"><span className="login-mobile-brand"><span className="brand-mark"><ChefHat size={18} /></span>DineFlow</span><div className="language-toggle"><button className={language === 'EN' ? 'active' : ''} onClick={() => setLanguage('EN')}>EN</button><button className={language === 'AM' ? 'active' : ''} onClick={() => setLanguage('AM')}>አማ</button></div></div>
         <div className="login-form-wrap">
           <div className="login-icon"><ChefHat size={23} /></div><div className="eyebrow blue-eyebrow">{tr('adminOnly')}</div>
-          <h2>{tr('loginTitle')}</h2><p className="muted">{tr('loginSubtitle')}</p>
-          <form onSubmit={(event) => { event.preventDefault(); onLogin(email, password) }}>
-            <label>{tr('email')}<input type="email" placeholder="name@yourvenue.com" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
-            <label>{tr('password')}<div className="password-field"><input type={showPassword ? 'text' : 'password'} placeholder="Enter your password" value={password} onChange={(event) => setPassword(event.target.value)} required /><button type="button" className="show-password" onClick={() => setShowPassword(!showPassword)}><Eye size={16} /></button></div></label>
-            <button type="submit" className="button primary full-button">{tr('signIn')}<ArrowUpRight size={17} /></button>
-          </form>
-          <div className="actor-note"><span className="actor-dot" /> Secure workspace for Restaurant &amp; Hotel Admins</div>
+          {!resetMode ? <>
+            <h2>{tr('loginTitle')}</h2><p className="muted">{tr('loginSubtitle')}</p>
+            <form onSubmit={(event) => { event.preventDefault(); onLogin(email, password) }}>
+              <label>{tr('email')}<input type="email" placeholder="name@yourvenue.com" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
+              <label>{tr('password')}<div className="password-field"><input type={showPassword ? 'text' : 'password'} placeholder="Enter your password" value={password} onChange={(event) => setPassword(event.target.value)} required /><button type="button" className="show-password" onClick={() => setShowPassword(!showPassword)}><Eye size={16} /></button></div></label>
+              <button type="button" className="forgot-password-link" onClick={() => setResetMode(true)}>{tr('forgotPassword')}</button>
+              <button type="submit" className="button primary full-button">{tr('signIn')}<ArrowUpRight size={17} /></button>
+            </form>
+            <div className="actor-note"><span className="actor-dot" /> Secure workspace for Restaurant &amp; Hotel Admins</div>
+          </> : <AdminPasswordReset
+            email={email}
+            setEmail={setEmail}
+            tr={tr}
+            onBack={() => setResetMode(false)}
+            onLogin={onLogin}
+          />}
           {notice && <div className="login-error">{notice}</div>}
         </div>
         <div className="login-footer"><span>© 2025 DineFlow</span><span>Support <span className="footer-dot">·</span> Privacy</span></div>
       </div>
     </div>
   )
+}
+
+function AdminPasswordReset({ email, setEmail, tr, onBack, onLogin }) {
+  const [step, setStep] = useState(1)
+  const [code, setCode] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const sendCode = async (event) => {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      await restaurantApi.requestAdminPasswordReset(email)
+      setCode('')
+      setStep(2)
+    } catch {
+      setError(tr('resetRequestFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const verifyCode = async (event) => {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      await restaurantApi.verifyAdminPasswordResetCode(email, code)
+      setStep(3)
+    } catch {
+      setError(tr('invalidVerificationCode'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const updatePassword = async (event) => {
+    event.preventDefault()
+    if (newPassword !== confirmPassword) {
+      setError(tr('passwordsDoNotMatch'))
+      return
+    }
+    if (newPassword.trim().length < 8) {
+      setError(tr('passwordTooShort'))
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await restaurantApi.resetAdminPassword(email, code, newPassword)
+      const signedIn = await onLogin(email, newPassword)
+      if (!signedIn) onBack()
+    } catch (reason) {
+      setError(reason.message?.includes('Password must be at least 8')
+        ? tr('passwordTooShort')
+        : reason.message?.includes('Invalid or expired')
+          ? tr('invalidVerificationCode')
+          : tr('resetRequestFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section className="admin-password-reset">
+    <button className="reset-back-link" type="button" onClick={onBack}>{tr('backToSignIn')}</button>
+    <h2>{step === 1 ? tr('resetYourPassword') : step === 2 ? tr('enterVerificationCode') : tr('createNewPassword')}</h2>
+    {step === 1 && <>
+      <p className="muted">{tr('resetEmailPrompt')}</p>
+      <form onSubmit={sendCode}>
+        <label>{tr('email')}<input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
+        <button type="submit" className="button primary full-button" disabled={busy}>{busy ? '…' : tr('sendVerificationCode')}</button>
+      </form>
+    </>}
+    {step === 2 && <>
+      <p className="muted">{tr('verificationCodeSent')}</p>
+      <form onSubmit={verifyCode}>
+        <label>{tr('enterVerificationCode')}<input type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} required /></label>
+        <button type="submit" className="button primary full-button" disabled={busy || code.length !== 6}>{busy ? '…' : tr('verifyCode')}</button>
+      </form>
+      <button type="button" className="reset-resend-link" onClick={sendCode} disabled={busy}>{tr('resendCode')}</button>
+    </>}
+    {step === 3 && <form onSubmit={updatePassword}>
+      <label>{tr('newPassword')}<input type="password" autoComplete="new-password" minLength={8} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
+      <label>{tr('confirmPassword')}<input type="password" autoComplete="new-password" minLength={8} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required /></label>
+      <button type="submit" className="button primary full-button" disabled={busy}>{busy ? '…' : tr('updatePasswordSignIn')}</button>
+    </form>}
+    {error && <div className="login-error" role="alert">{error}</div>}
+  </section>
 }
 
 function PageHeading({ eyebrow, title, subtitle, action }) {
