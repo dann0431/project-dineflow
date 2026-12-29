@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react
 import {
   ArrowRight, Bell, Check, CheckCircle2, ChefHat, ChevronDown,
   CircleHelp, Clock3, CreditCard, Facebook, Globe2, Heart, House, Instagram, MapPin, Menu as MenuIcon,
-  LogIn, LogOut, Minus, PackageCheck, Plus, QrCode, Search, Settings, ShoppingBag, ShoppingCart, Smartphone, Star,
+  Eye, EyeOff, LogIn, LogOut, Minus, PackageCheck, Plus, QrCode, Search, Settings, ShoppingBag, ShoppingCart, Smartphone, Star,
   Store, Twitter, UserRound, Utensils, X,
 } from 'lucide-react';
 import {
@@ -34,7 +34,7 @@ const getDiningTableOptions = (tables, zone) => {
   return availableTables.filter((table) => !table.zone || table.zone === zone);
 };
 
-function Modal({ title, children, onClose, wide = false }) {
+function Modal({ title, children, onClose, wide = false, headerActions }) {
   useEffect(() => {
     const onKeyDown = (event) => event.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKeyDown);
@@ -43,7 +43,13 @@ function Modal({ title, children, onClose, wide = false }) {
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <section className={`modal-card${wide ? ' modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
-        <div className="modal-heading"><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={20} /></button></div>
+        <div className="modal-heading">
+          <h2>{title}</h2>
+          <div className="modal-heading-actions">
+            {headerActions}
+            <button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={20} /></button>
+          </div>
+        </div>
         {children}
       </section>
     </div>
@@ -123,6 +129,7 @@ function App() {
   const cartCount = cartForVenue.reduce((sum, item) => sum + item.quantity, 0);
   const totals = getTotals(cartForVenue, currentVenue, location.orderType);
   const activeOrder = data.orders.find((order) => order.id === activeOrderId) || data.orders[0];
+  const homeActiveOrder = data.orders.find((order) => !['COMPLETED', 'CANCELLED'].includes(order.status));
   const checkoutOrder = data.orders.find((order) => order.id === activeOrderId);
   const editingOrder = data.orders.find((order) => order.id === editOrderId);
   const currentItems = useMemo(() => venueMenu.filter((item) => {
@@ -290,7 +297,7 @@ function App() {
     }
     setActivePage(page);
     setDrawerOpen(false);
-    if (page === 'menu') document.getElementById('food-menu')?.scrollIntoView({ behavior: 'smooth' });
+    if (page === 'menu') window.requestAnimationFrame(() => document.getElementById('food-menu')?.scrollIntoView({ behavior: 'smooth' }));
   }
 
   function updateQuantity(item, delta, isEditing = false) {
@@ -668,6 +675,8 @@ function App() {
     return (
       <AuthGate
         mode={authMode}
+        language={language}
+        onLanguageChange={changeLanguage}
         name={authName}
         setName={setAuthName}
         phone={authPhone}
@@ -712,7 +721,6 @@ function App() {
         {authSession ? <LogOut size={18} /> : <LogIn size={18} />}
         {authSession ? t('logout') : 'Log in / Sign up'}
       </button>
-      <div className="sidebar-foot"><span className="live-dot" /> {t('webOrder')}<span className="version">v1.0</span></div>
     </>
   );
 
@@ -748,7 +756,61 @@ function App() {
           </div>
         </header>
 
-        {activePage === 'home' || activePage === 'menu' ? (
+        {activePage === 'home' ? (
+          <section className="page-section home-overview">
+            <div className="page-heading">
+              <span className="section-kicker">{t('home')}</span>
+              <h1>{t('greeting')}</h1>
+              <p>{t('subtitle')}</p>
+            </div>
+            <div className="home-overview-grid">
+              <article className="home-overview-card">
+                <div className="home-overview-card-heading">
+                  <span className="home-overview-icon"><Store size={19} /></span>
+                  <div><span className="home-overview-label">{t('chooseVenue')}</span><strong>{currentVenue.name}</strong></div>
+                  <span className={`home-venue-status${currentVenue.open ? ' is-open' : ' is-closed'}`}>{t(currentVenue.open ? 'homeOpen' : 'closed')}</span>
+                </div>
+                {currentVenue.address && <p className="home-overview-detail"><MapPin size={14} />{currentVenue.address}</p>}
+              </article>
+              <article className="home-overview-card">
+                <div className="home-overview-card-heading">
+                  <span className="home-overview-icon"><MapPin size={19} /></span>
+                  <div>
+                    <span className="home-overview-label">{t('location')}</span>
+                    <strong>{location.orderType === 'DINE_IN'
+                      ? location.tableNumber ? `${t('table')} ${location.tableNumber}` : t('tableNotSelected')
+                      : location.orderType === 'ROOM_SERVICE' ? `${t('room')} ${location.roomNumber || '—'}` : t('takeaway')}</strong>
+                  </div>
+                </div>
+              </article>
+              {homeActiveOrder ? (
+                <button
+                  type="button"
+                  className="home-overview-card home-active-order"
+                  onClick={() => { setActiveOrderId(homeActiveOrder.id); navigate('orders'); }}
+                >
+                  <div className="home-overview-card-heading">
+                    <span className="home-overview-icon"><PackageCheck size={19} /></span>
+                    <div><span className="home-overview-label">{t('currentOrder')}</span><strong>{homeActiveOrder.id}</strong></div>
+                    <ArrowRight size={17} />
+                  </div>
+                  <p className="home-overview-detail">{venues.find((venue) => venue.id === homeActiveOrder.venueId)?.name || currentVenue.name}</p>
+                </button>
+              ) : (
+                <article className="home-overview-card home-order-empty">
+                  <div className="home-overview-card-heading">
+                    <span className="home-overview-icon"><PackageCheck size={19} /></span>
+                    <span className="home-overview-label">{t('homeNoActiveOrder')}</span>
+                  </div>
+                </article>
+              )}
+            </div>
+            <div className="home-overview-actions">
+              <button className="outline-button" onClick={openQrEntry}><QrCode size={17} />{t('qrEntry')}</button>
+              <button className="primary-button" onClick={() => navigate('menu')}>{t('browseFoodMenu')} <ArrowRight size={17} /></button>
+            </div>
+          </section>
+        ) : activePage === 'menu' ? (
           <>
             <section className="hero-section">
               <div className="hero-copy">
@@ -761,16 +823,6 @@ function App() {
                 <div className="hero-stats"><span><Star size={15} fill="currentColor" /> {currentVenue.rating}</span><span><Clock3 size={15} /> 20–30 min</span></div>
               </div>
               <div className="hero-art" aria-hidden="true"><div className="hero-art-ring" /><span className="hero-art-emoji">🍲</span><div className="hero-art-tag"><span>ETHIOPIAN</span><strong>Made with care</strong></div></div>
-            </section>
-
-            <section className="download-card">
-              <div className="download-icon"><Smartphone size={22} /></div>
-              <div className="download-copy"><strong>{t('appTitle')}</strong><span>{t('appText')}</span></div>
-              <div className="download-actions">
-                <button className="download-button" onClick={() => setAppMessage(t('appStatus'))}>{t('downloadAndroid')} <ArrowRight size={14} /></button>
-                <button className="download-button muted-download" onClick={() => setAppMessage(t('appStatus'))}>{t('downloadApple')} <ArrowRight size={14} /></button>
-              </div>
-              {appMessage && <span className="download-feedback" role="status">{appMessage}</span>}
             </section>
 
             <div className="content-columns" id="food-menu">
@@ -830,7 +882,25 @@ function App() {
       </nav>
       {cartOpen && <div className="cart-sheet-scrim" onMouseDown={(event) => event.target === event.currentTarget && setCartOpen(false)}><div className="cart-sheet"><div className="sheet-heading"><h2>{t('yourOrder')}</h2><button className="icon-button" onClick={() => setCartOpen(false)} aria-label={t('close')}><X /></button></div><CartPanel cart={cartForVenue} totals={totals} venue={currentVenue} language={language} t={t} location={location} setLocation={setLocation} onQuantity={updateQuantity} onNote={(id, note) => updateCartItem(id, { note }, venueId)} onCheckout={() => { setCartOpen(false); startCheckout(); }} formError={formError} /></div></div>}
 
-      {modal === 'qr-entry' && <Modal title={t('qrEntry')} onClose={() => setModal('')}><p className="modal-subtitle">{t('scanHelp')}</p><div className="qr-frame"><div className="qr-corners"><QrCode size={64} /></div><span>QR ENTRY</span></div><div className="qr-entry-actions"><button className="primary-button" onClick={continueFromQr}>{t('continueWebsite')} <ArrowRight size={16} /></button><button className="outline-button" onClick={requestAppDownload}>{t('downloadApp')} <Smartphone size={16} /></button></div>{qrAppStatus && <p className="qr-app-feedback" role="status">{qrAppStatus}</p>}</Modal>}
+      {modal === 'qr-entry' && <Modal
+        title={t('qrEntry')}
+        onClose={() => setModal('')}
+        headerActions={<div className="qr-language-switch" role="group" aria-label="Choose language">
+          <button type="button" aria-pressed={language === 'en'} onClick={() => changeLanguage('en')}>EN</button>
+          <span aria-hidden="true">|</span>
+          <button type="button" aria-pressed={language === 'am'} onClick={() => changeLanguage('am')}>አማ</button>
+        </div>}
+      >
+        <div className="qr-frame">
+          <div className="qr-corners"><QrCode size={68} strokeWidth={2.2} aria-hidden="true" /></div>
+          <p>{t('qrHelper')}</p>
+        </div>
+        <div className="qr-entry-actions">
+          <button className="primary-button" onClick={continueFromQr}>{t('continueWebsite')} <ArrowRight size={16} /></button>
+          <button className="outline-button qr-download-button" type="button" disabled>{t('downloadApp')} <Smartphone size={16} /></button>
+        </div>
+        <p className="qr-status-strip" role="status">{t('qrStatus')}</p>
+      </Modal>}
 
       {modal === 'checkout' && <Modal title={t('checkout')} onClose={() => { if (paymentState !== 'processing') setModal(''); }} wide><CheckoutModal venue={currentVenue} cart={paymentState === 'success' && checkoutOrder ? checkoutOrder.items : cartForVenue} totals={paymentState === 'success' && checkoutOrder ? checkoutOrder : totals} location={location} setLocation={setLocation} paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod} paymentPhone={paymentPhone} setPaymentPhone={setPaymentPhone} paymentEmail={paymentEmail} setPaymentEmail={setPaymentEmail} error={formError} paymentState={paymentState} onSubmit={submitPayment} onComplete={completeCheckout} t={t} language={language} /></Modal>}
 
@@ -843,52 +913,103 @@ function App() {
 }
 
 function AuthGate({
-  mode, name, setName, phone, setPhone, identifier, setIdentifier, password, setPassword,
+  mode, language, onLanguageChange, name, setName, phone, setPhone, identifier, setIdentifier, password, setPassword,
   error, message, resetCode, setResetCode, loading, submitting, onSubmit, onModeChange,
 }) {
+  const t = (key) => translate(language, key);
+  const title = mode === 'login' ? t('authWelcome')
+    : mode === 'register' ? t('authRegisterTitle')
+      : mode === 'forgot' ? t('authForgotTitle') : t('authResetTitle');
+  const subtitle = mode === 'login' ? t('authSubtitle')
+    : mode === 'register' ? t('authRegisterSubtitle')
+      : mode === 'forgot' ? t('authForgotSubtitle') : t('authResetSubtitle');
+  const errorKeys = {
+    'Enter a valid email address.': 'authInvalidEmail',
+    'Enter the 6-digit reset code from your email.': 'authInvalidResetCode',
+    'Password must be at least 4 characters long.': 'authPasswordTooShort',
+    'Could not request a password reset.': 'authResetRequestFailed',
+    'Could not reset your password.': 'authResetFailed',
+    'Email or phone number is required.': 'authEmailPhoneRequired',
+    'Name is required.': 'authNameRequired',
+    'Enter a valid email address to register.': 'authRegisterEmailRequired',
+    'Login failed. Please try again.': 'authLoginError',
+    'Unable to connect to DineFlow. Check your internet connection and try again.': 'authConnectionError',
+    'ፓስወርድ ከ4 ቁምፊ በታች አይቻልም': 'authPasswordTooShort',
+  };
+  const displayError = errorKeys[error] ? t(errorKeys[error]) : error;
+  const displayMessage = message === 'If a customer account exists for that email, a reset code has been sent.'
+    ? t('authResetSent')
+    : message === 'Password reset successfully. Log in with your new password.'
+      ? t('authResetSuccess') : message;
   return (
-    <main className="modal-backdrop" style={{ zIndex: 200, background: 'rgba(6,18,40,.98)', backdropFilter: 'none' }}>
-      <section className="modal-card" aria-labelledby="auth-gate-title">
-        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 24 }}><Brand /></div>
-        <div className="modal-heading"><h2 id="auth-gate-title">{mode === 'login' ? 'Log in to DineFlow' : mode === 'register' ? 'Create your DineFlow account' : mode === 'forgot' ? 'Reset your password' : 'Enter your reset code'}</h2></div>
-        <p className="modal-subtitle">
-          {mode === 'login' ? 'Enter your email or phone number to start' : mode === 'register' ? 'Create an account with your name, email, and password' : mode === 'forgot' ? 'Enter your customer account email to request a reset code' : 'Enter the code sent to your email and choose a new password'}
-        </p>
-        {loading ? <p className="modal-subtitle" role="status">Checking your account…</p> : (
-          <form className="profile-fields" noValidate onSubmit={onSubmit}>
+    <main className="customer-auth-gate">
+      <div className="customer-auth-layout">
+        <section className="customer-auth-card" aria-labelledby="auth-gate-title">
+          <div className="customer-auth-language" role="group" aria-label="Choose language">
+            <button type="button" aria-pressed={language === 'en'} onClick={() => onLanguageChange('en')}>EN</button>
+            <span aria-hidden="true">|</span>
+            <button type="button" aria-pressed={language === 'am'} onClick={() => onLanguageChange('am')}>አማ</button>
+          </div>
+          <header className="customer-auth-header">
+            <Brand />
+            <p>{t('authTagline')}</p>
+          </header>
+          <h1 id="auth-gate-title">{title}</h1>
+          <p className="customer-auth-subtitle">{subtitle}</p>
+          {loading ? <p className="customer-auth-status" role="status">{t('authChecking')}</p> : (
+            <form className="customer-auth-form" noValidate onSubmit={onSubmit}>
             {mode === 'register' && (
               <>
-                <label>Name<input autoComplete="name" required value={name} onChange={(event) => setName(event.target.value)} /></label>
-                <label>Email address<input type="email" autoComplete="email" required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>
-                <label>Phone (optional)<input type="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
+                <label>{t('authName')}<input autoComplete="name" required value={name} onChange={(event) => setName(event.target.value)} /></label>
+                <label>{t('authEmail')}<input type="email" autoComplete="email" required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>
+                <label>{t('authPhoneOptional')}<input type="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
               </>
             )}
-            {mode === 'login' && <label>Email or phone number<input autoComplete="username" autoFocus required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>}
-            {(mode === 'forgot' || mode === 'reset') && <label>Email address<input type="email" autoComplete="email" required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>}
-            {mode === 'reset' && <label>6-digit reset code<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} required value={resetCode} onChange={(event) => setResetCode(event.target.value.replace(/\D/g, '').slice(0, 6))} /></label>}
-            {(mode === 'login' || mode === 'register' || mode === 'reset') && <label>{mode === 'reset' ? 'New password' : 'Password'}<input type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} /></label>}
-            {mode === 'login' && <button type="button" className="note-link" onClick={() => onModeChange('forgot')}>Forgot password?</button>}
-            {message && <p className="profile-saved" role="status">{message}</p>}
-            {error && <p className="form-error" role="alert">{error}</p>}
-            <button className="primary-button full-button" type="submit" disabled={submitting}>
-              {submitting ? 'Please wait…' : mode === 'login' ? 'Log in' : mode === 'register' ? 'Sign up' : mode === 'forgot' ? 'Send reset code' : 'Reset password'}
+            {mode === 'login' && <label>{t('authIdentifier')}<input autoComplete="username" autoFocus required placeholder={t('authIdentifierPlaceholder')} value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>}
+            {(mode === 'forgot' || mode === 'reset') && <label>{t('authEmail')}<input type="email" autoComplete="email" required value={identifier} onChange={(event) => setIdentifier(event.target.value)} /></label>}
+            {mode === 'reset' && <label>{t('authResetCode')}<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} required value={resetCode} onChange={(event) => setResetCode(event.target.value.replace(/\D/g, '').slice(0, 6))} /></label>}
+            {(mode === 'login' || mode === 'register' || mode === 'reset') && <AuthPasswordInput
+              label={mode === 'reset' ? t('authNewPassword') : t('authPassword')}
+              placeholder={mode === 'login' ? t('authPasswordPlaceholder') : ''}
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              value={password}
+              onChange={setPassword}
+              language={language}
+            />}
+            {mode === 'login' && <button type="button" className="customer-auth-forgot" onClick={() => onModeChange('forgot')}>{t('authForgot')}</button>}
+            {displayMessage && <p className="customer-auth-message" role="status">{displayMessage}</p>}
+            {displayError && <p className="customer-auth-error" role="alert">{displayError}</p>}
+            <button className="primary-button customer-auth-submit" type="submit" disabled={submitting}>
+              {submitting ? t('authPleaseWait') : mode === 'login' ? t('authContinue') : mode === 'register' ? t('authSignUp') : mode === 'forgot' ? t('authSendResetCode') : t('authResetPassword')}
+              {mode === 'login' && <ArrowRight size={17} aria-hidden="true" />}
             </button>
-          </form>
-        )}
-        <p className="modal-subtitle" style={{ textAlign: 'center', marginTop: 18, marginBottom: 0 }}>
-          {mode === 'login' ? 'New to DineFlow?' : mode === 'register' ? 'Already have an account?' : 'Return to your account?'}
-          <button
-            type="button"
-            className="note-link"
-            style={{ marginLeft: 5, color: 'var(--orange)', fontWeight: 700 }}
-            onClick={() => onModeChange(mode === 'login' ? 'register' : 'login')}
-          >
-            {mode === 'login' ? 'Sign up' : 'Log in'}
-          </button>
-        </p>
-      </section>
+            </form>
+          )}
+          <p className="customer-auth-footer">
+            {mode === 'login' ? t('authNewToDineFlow') : mode === 'register' ? t('authAlreadyAccount') : t('authReturnAccount')}
+            {' '}<button type="button" onClick={() => onModeChange(mode === 'login' ? 'register' : 'login')}>
+              {mode === 'login' ? t('authCreateAccount') : t('authLogIn')}
+            </button>
+          </p>
+        </section>
+        <p className="customer-auth-trust">{t('authTrust')}</p>
+      </div>
     </main>
   );
+}
+
+function AuthPasswordInput({ label, placeholder, autoComplete, value, onChange, language }) {
+  const [visible, setVisible] = useState(false);
+  const t = (key) => translate(language, key);
+  return <label className="customer-auth-password">
+    {label}
+    <span className="customer-auth-password-control">
+      <input type={visible ? 'text' : 'password'} autoComplete={autoComplete} placeholder={placeholder} value={value} onChange={(event) => onChange(event.target.value)} />
+      <button type="button" onClick={() => setVisible((current) => !current)} aria-label={t(visible ? 'authHidePassword' : 'authShowPassword')}>
+        {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+      </button>
+    </span>
+  </label>;
 }
 
 function DishCard({ item, language, t, quantity, onQuantity, onNote }) {

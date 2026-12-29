@@ -8,10 +8,15 @@ const dateString = (value) => {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10)
 }
+const venueRequest = (venueId, path, options) => Number.isFinite(venueId) && venueId > 0
+  ? apiRequest(path, options)
+  : Promise.reject(new Error('A valid venue id is required.'))
 
 export function getApiVenueId(venueId) {
   const id = Number(venueId)
-  return Number.isInteger(id) && id > 0 ? id : Number(state.venues.find((venue) => venue.venueId === venueId)?.id)
+  if (Number.isFinite(id) && Number.isInteger(id) && id > 0) return id
+  const fallbackId = Number(state.venues.find((venue) => venue.venueId === venueId)?.id)
+  return Number.isFinite(fallbackId) && Number.isInteger(fallbackId) && fallbackId > 0 ? fallbackId : null
 }
 const apiVenueKey = (venueId) => String(venueId)
 
@@ -146,19 +151,19 @@ export const restaurantApi = {
     method: 'POST',
     body: { quantity, ...(lowThreshold === undefined ? {} : { low_threshold: lowThreshold }) },
   }),
-  getStockAlerts: (venueId) => apiRequest(`/api/inventory/alerts?venue_id=${encodeURIComponent(venueId)}`),
-  acknowledgeStockAlert: (id, venueId) => apiRequest(`/api/inventory/alerts/${encodeURIComponent(id)}/acknowledge`, {
+  getStockAlerts: (venueId) => venueRequest(venueId, `/api/inventory/alerts?venue_id=${encodeURIComponent(venueId)}`),
+  acknowledgeStockAlert: (id, venueId) => venueRequest(venueId, `/api/inventory/alerts/${encodeURIComponent(id)}/acknowledge`, {
     method: 'PATCH',
     body: { venue_id: venueId },
   }),
-  getStockMovements: (venueId) => apiRequest(`/api/inventory/movements?venue_id=${encodeURIComponent(venueId)}`),
+  getStockMovements: (venueId) => venueRequest(venueId, `/api/inventory/movements?venue_id=${encodeURIComponent(venueId)}`),
   updateVenue: (id, payload) => apiRequest(`/api/venues/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
   deleteMenuItem: (id) => apiRequest(`/api/menu/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   getShifts: (venueId) => apiRequest(`/api/shifts${venueId ? `?venue_id=${encodeURIComponent(venueId)}` : ''}`),
   createShift: (payload) => apiRequest('/api/shifts', { method: 'POST', body: payload }),
   updateShift: (id, payload) => apiRequest(`/api/shifts/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
   getFeedback: (venueId) => apiRequest(`/api/feedback${venueId ? `?venue_id=${encodeURIComponent(venueId)}` : ''}`),
-  getTables: (venueId) => apiRequest(`/api/tables?venue_id=${encodeURIComponent(venueId)}`),
+  getTables: (venueId) => venueRequest(venueId, `/api/tables?venue_id=${encodeURIComponent(venueId)}`),
 }
 
 export function getSnapshot() {

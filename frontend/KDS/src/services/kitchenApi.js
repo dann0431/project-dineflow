@@ -1,4 +1,4 @@
-import { API_BASE_URL, apiRequest } from '../api.js'
+import { API_BASE_URL, apiRequest, getToken } from '../api.js'
 
 export const API_ENDPOINTS = [
   { method: 'GET', name: 'Orders', path: '/api/kds/queue' },
@@ -151,13 +151,14 @@ export async function fetchDisplayOrders(venueId) {
   return rows
 }
 export function updateBackendKitchenStatus(orderId, kitchenStatus, displayMode = false, venueId) {
-  const path = displayMode
+  const useDisplayEndpoint = displayMode && !getToken()
+  const path = useDisplayEndpoint
     ? `/api/kds/display/orders/${encodeURIComponent(orderId)}/status`
     : `/api/kds/orders/${encodeURIComponent(orderId)}/status`
   return apiRequest(path, {
     method: 'PATCH',
-    body: { kitchen_status: kitchenStatus, ...(displayMode ? { venue_id: venueId } : {}) },
-    ...(displayMode ? { includeAuth: false } : {}),
+    body: { kitchen_status: kitchenStatus, ...(useDisplayEndpoint ? { venue_id: venueId } : {}) },
+    ...(useDisplayEndpoint ? { includeAuth: false } : {}),
   })
 }
 
@@ -165,7 +166,7 @@ const apiVenueId = (id) => String(id)
 const statusFromApi = (value) => ({
   waiting_payment: 'SENT_TO_KITCHEN', queued: 'SENT_TO_KITCHEN',
   sent_to_kitchen: 'SENT_TO_KITCHEN', preparing: 'PREPARING',
-  ready: 'READY', completed: 'COMPLETED', cancelled: 'CANCELLED',
+  ready: 'READY', completed: 'COMPLETED', served: 'COMPLETED', cancelled: 'CANCELLED',
 })[String(value || '').toLowerCase()] || 'SENT_TO_KITCHEN'
 const stationFromApi = (value) => {
   const normalized = String(value || '').toLowerCase().replace(/[\s_-]+/g, '')

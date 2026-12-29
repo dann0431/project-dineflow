@@ -1,6 +1,7 @@
 export const API_BASE_URL = import.meta.env.VITE_API_URL
   || (import.meta.env.DEV ? 'http://localhost:5000' : 'https://project-dineflow.onrender.com');
 const SESSION_KEY = 'dineflow-admin-session-v1';
+export const SESSION_EXPIRED_EVENT = 'dineflow-admin-session-expired';
 
 export function getSession() {
   try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); }
@@ -25,6 +26,14 @@ export async function apiRequest(path, { method = 'GET', body } = {}) {
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
-  if (!response.ok) throw new Error(payload?.error || `DineFlow API request failed (${response.status}).`);
+  if (response.status === 401 && getSession()?.token === token) {
+    clearSession();
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+  }
+  if (!response.ok) {
+    const error = new Error(payload?.error || `DineFlow API request failed (${response.status}).`);
+    error.status = response.status;
+    throw error;
+  }
   return payload;
 }

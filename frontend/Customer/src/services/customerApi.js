@@ -80,7 +80,7 @@ export function setVenueTables(rows) {
 }
 
 export function setOrders(rows) {
-  const status = { queued: 'SENT_TO_KITCHEN', sent_to_kitchen: 'SENT_TO_KITCHEN', preparing: 'PREPARING', ready: 'READY', completed: 'COMPLETED', cancelled: 'CANCELLED' }
+  const status = { queued: 'SENT_TO_KITCHEN', sent_to_kitchen: 'SENT_TO_KITCHEN', preparing: 'PREPARING', ready: 'READY', completed: 'COMPLETED', served: 'COMPLETED', cancelled: 'CANCELLED' }
   commit((current) => ({
     ...current,
     orders: rows.map((row) => {
@@ -88,7 +88,7 @@ export function setOrders(rows) {
       const paymentStatus = String(row.payment_status || 'pending').toLowerCase()
       const kitchenStatus = String(row.kitchen_status || '').toLowerCase()
       const awaitingPayment = !['verified', 'paid'].includes(paymentStatus)
-        && !['completed', 'cancelled'].includes(kitchenStatus)
+        && !['completed', 'served', 'cancelled'].includes(kitchenStatus)
       return {
         id: String(row.id),
         venueId: String(row.venue_id),

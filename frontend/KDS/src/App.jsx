@@ -315,6 +315,9 @@ function App() {
       if (String(updated?.kitchen_status || '').toLowerCase() !== status) {
         throw new Error(`Backend did not confirm the requested ${status} status.`);
       }
+      if (String(updated?.venue_id) !== String(data.activeVenueId)) {
+        throw new Error('Backend response venue did not match the active kitchen venue.');
+      }
     } catch (error) {
       showNotice(`Kitchen status was not updated: ${error.message}`, 'error');
       return;

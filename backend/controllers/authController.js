@@ -5,20 +5,42 @@ const { signToken } = require('../middleware/auth');
 const BCRYPT_HASH_PATTERN = /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/;
 
 async function sendPasswordResetEmail(email, code) {
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from: process.env.RESET_PASSWORD_FROM_EMAIL,
-      to: [email],
-      subject: 'Your DineFlow password reset code',
-      text: `Your DineFlow password reset code is ${code}. It expires in 15 minutes.`,
-    }),
-  });
-  if (!response.ok) throw new Error(`Email provider returned status ${response.status}`);
+  const from = process.env.RESET_PASSWORD_FROM_EMAIL?.trim() || 'onboarding@resend.dev';
+  console.log('Password reset email diagnostic: RESEND_API_KEY loaded:', Boolean(process.env.RESEND_API_KEY));
+  console.log('Password reset email diagnostic: from:', from);
+  if (!process.env.RESEND_API_KEY) throw new Error('Email delivery is not configured.');
+
+  let response;
+  try {
+    response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [email],
+        subject: 'Your DineFlow password reset code',
+        text: `Your DineFlow password reset code is ${code}. It expires in 15 minutes.`,
+      }),
+    });
+  } catch (error) {
+    console.error('Resend API request failed:', error);
+    throw new Error('Email delivery failed.');
+  }
+  let providerResponse;
+  try {
+    providerResponse = await response.text();
+  } catch (error) {
+    console.error('Could not read the Resend API response:', error);
+    throw new Error('Email delivery failed.');
+  }
+  console.log('Resend API response:', response.status, providerResponse);
+  if (!response.ok) {
+    console.error('Resend API returned an error:', response.status, providerResponse);
+    throw new Error('Email delivery failed.');
+  }
 }
 
 function hashResetCode(code) {
@@ -95,7 +117,7 @@ async function issueRestaurantAdminResetCode(req, res) {
   if (isAdminResetIpRateLimited(req) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.json({ message: ADMIN_RESET_GENERIC_MESSAGE });
   }
-  const emailConfigured = Boolean(process.env.RESEND_API_KEY && process.env.RESET_PASSWORD_FROM_EMAIL);
+  const emailConfigured = Boolean(process.env.RESEND_API_KEY);
   try {
     const issued = await withPasswordResetTransaction(async (client) => {
       const user = await findActiveRestaurantAdmin(client, email);
@@ -375,14 +397,20 @@ exports.forgotPassword = async (req, res, next) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ error: 'Enter a valid email address' });
     }
-    if (!process.env.RESEND_API_KEY || !process.env.RESET_PASSWORD_FROM_EMAIL) {
-      return res.status(503).json({ error: 'Password reset email delivery is not configured' });
-    }
+    console.log('Customer password reset diagnostic: RESEND_API_KEY loaded:', Boolean(process.env.RESEND_API_KEY));
+    console.log(
+      'Customer password reset diagnostic: from:',
+      process.env.RESET_PASSWORD_FROM_EMAIL?.trim() || 'onboarding@resend.dev'
+    );
 
     const { rows } = await pool.query(
       `SELECT id FROM users WHERE lower(trim(email)) = $1 AND role = 'CUSTOMER' LIMIT 1`,
       [email]
     );
+    console.log('Customer password reset diagnostic: matching customer found:', rows.length > 0);
+    if (!process.env.RESEND_API_KEY) {
+      return res.status(503).json({ error: 'Password reset email delivery is not configured' });
+    }
     if (!rows.length) {
       return res.json({ message: 'If a customer account exists for that email, a reset code has been sent.' });
     }

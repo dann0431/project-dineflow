@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
+import { SESSION_EXPIRED_EVENT } from './api.js'
 import {
   Activity, ArrowUpRight, Bell, ChefHat, ChevronDown, ChevronLeft,
   ChevronRight, CircleDollarSign, Clock3, CookingPot, Download, Ellipsis, Eye,
@@ -47,54 +48,70 @@ function App() {
   const refresh = () => setData(getSnapshot())
 
   useEffect(() => {
+    const handleSessionExpired = () => setSession(null)
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired)
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired)
+  }, [])
+
+  useEffect(() => {
     if (!session) return undefined
     let active = true
     const apiVenueId = getApiVenueId(activeVenueId)
-    Promise.allSettled([
-      restaurantApi.getVenues(),
-      restaurantApi.getOrders(apiVenueId),
-      restaurantApi.getMenu(apiVenueId),
-      restaurantApi.getShifts(apiVenueId),
-      restaurantApi.getFeedback(apiVenueId),
-      restaurantApi.getTables(apiVenueId),
-    ]).then((results) => {
+    const validApiVenueId = Number.isFinite(apiVenueId) && apiVenueId > 0
+    const requests = [restaurantApi.getVenues()]
+    if (validApiVenueId) {
+      requests.push(
+        restaurantApi.getOrders(apiVenueId),
+        restaurantApi.getMenu(apiVenueId),
+        restaurantApi.getShifts(apiVenueId),
+        restaurantApi.getFeedback(apiVenueId),
+        restaurantApi.getTables(apiVenueId),
+      )
+    }
+    Promise.allSettled(requests).then((results) => {
       if (!active) return
       const failures = []
-      const [venuesResult, ordersResult, menuResult, shiftsResult, feedbackResult, tablesResult] = results
+      const [venuesResult, ...scopedResults] = results
       if (venuesResult.status === 'fulfilled') {
         const assignedVenueId = Number(session.user.venueId)
         const availableVenues = Number.isInteger(assignedVenueId) && assignedVenueId > 0
           ? venuesResult.value.filter((entry) => Number(entry.id) === assignedVenueId)
           : []
         replaceVenues(availableVenues)
-        const availableVenue = getActiveVenueId() || getSnapshot().venues[0]?.venueId
+        const savedVenueId = String(getActiveVenueId())
+        const availableVenue = availableVenues.some((entry) => entry.venueId === savedVenueId)
+          ? savedVenueId
+          : availableVenues[0]?.venueId
         if (availableVenue && availableVenue !== activeVenueId) setActiveVenueId(availableVenue)
         if (!availableVenues.length) failures.push('No venue is assigned to this admin account.')
       } else failures.push(venuesResult.reason.message)
-      if (ordersResult.status === 'fulfilled') {
-        const venueOrders = ordersResult.value
-          .filter((order) => Number(order.venue_id) === apiVenueId)
-          .map(mapApiOrder)
-        replaceOrdersForVenue(activeVenueId, venueOrders)
-      } else failures.push(ordersResult.reason.message)
-      if (menuResult.status === 'fulfilled') {
-        const venueItems = menuResult.value
-          .filter((item) => Number(item.venue_id) === apiVenueId)
-          .map((item) => mapApiMenuItem(item, activeVenueId))
-        replaceMenuForVenue(activeVenueId, venueItems)
-      } else failures.push(menuResult.reason.message)
-      if (shiftsResult.status === 'fulfilled') {
-        replaceShiftsForVenue(activeVenueId, shiftsResult.value.filter((shift) => Number(shift.venue_id) === apiVenueId))
-        setShifts(shiftsResult.value.filter((shift) => Number(shift.venue_id) === apiVenueId))
-      } else failures.push(shiftsResult.reason.message)
-      if (feedbackResult.status === 'fulfilled') {
-        const venueFeedback = feedbackResult.value
-          .filter((entry) => Number(entry.venue_id) === apiVenueId)
-          .map(mapApiFeedback)
-        replaceFeedbackForVenue(activeVenueId, venueFeedback)
-      } else failures.push(feedbackResult.reason.message)
-      if (tablesResult.status === 'fulfilled') replaceTablesForVenue(activeVenueId, tablesResult.value)
-      else failures.push(tablesResult.reason.message)
+      if (validApiVenueId) {
+        const [ordersResult, menuResult, shiftsResult, feedbackResult, tablesResult] = scopedResults
+        if (ordersResult.status === 'fulfilled') {
+          const venueOrders = ordersResult.value
+            .filter((order) => Number(order.venue_id) === apiVenueId)
+            .map(mapApiOrder)
+          replaceOrdersForVenue(activeVenueId, venueOrders)
+        } else failures.push(ordersResult.reason.message)
+        if (menuResult.status === 'fulfilled') {
+          const venueItems = menuResult.value
+            .filter((item) => Number(item.venue_id) === apiVenueId)
+            .map((item) => mapApiMenuItem(item, activeVenueId))
+          replaceMenuForVenue(activeVenueId, venueItems)
+        } else failures.push(menuResult.reason.message)
+        if (shiftsResult.status === 'fulfilled') {
+          replaceShiftsForVenue(activeVenueId, shiftsResult.value.filter((shift) => Number(shift.venue_id) === apiVenueId))
+          setShifts(shiftsResult.value.filter((shift) => Number(shift.venue_id) === apiVenueId))
+        } else failures.push(shiftsResult.reason.message)
+        if (feedbackResult.status === 'fulfilled') {
+          const venueFeedback = feedbackResult.value
+            .filter((entry) => Number(entry.venue_id) === apiVenueId)
+            .map(mapApiFeedback)
+          replaceFeedbackForVenue(activeVenueId, venueFeedback)
+        } else failures.push(feedbackResult.reason.message)
+        if (tablesResult.status === 'fulfilled') replaceTablesForVenue(activeVenueId, tablesResult.value)
+        else failures.push(tablesResult.reason.message)
+      }
       refresh()
       if (failures.length) notify(`Live data sync failed: ${failures[0]}`)
     })
@@ -102,12 +119,12 @@ function App() {
   }, [session, activeVenueId])
 
   useEffect(() => {
-    if (!session || !activeVenueId) return undefined
+    const apiVenueId = getApiVenueId(activeVenueId)
+    if (!session || !Number.isFinite(apiVenueId) || apiVenueId <= 0) return undefined
     let active = true
     let lastError = ''
     const syncOrders = async () => {
       try {
-        const apiVenueId = getApiVenueId(activeVenueId)
         const rows = await restaurantApi.getOrders(apiVenueId)
         if (!Array.isArray(rows)) throw new Error('The orders endpoint returned an unexpected response.')
         if (!active) return
@@ -117,6 +134,7 @@ function App() {
         refresh()
         lastError = ''
       } catch (error) {
+        if (error.status === 401) return
         if (active && lastError !== error.message) {
           lastError = error.message
           notify(`Live order sync failed: ${error.message}`)
@@ -131,7 +149,8 @@ function App() {
   }, [session, activeVenueId])
 
   useEffect(() => {
-    if (!session || !activeVenueId) {
+    const apiVenueId = getApiVenueId(activeVenueId)
+    if (!session || !Number.isFinite(apiVenueId) || apiVenueId <= 0) {
       setStockNotifications([])
       return undefined
     }
@@ -140,13 +159,14 @@ function App() {
     let lastError = ''
     const syncStockAlerts = async () => {
       try {
-        const alerts = await restaurantApi.getStockAlerts(getApiVenueId(activeVenueId))
+        const alerts = await restaurantApi.getStockAlerts(apiVenueId)
         if (!Array.isArray(alerts)) throw new Error('The stock alerts endpoint returned an unexpected response.')
         if (active) {
           setStockNotifications(alerts)
           lastError = ''
         }
       } catch (error) {
+        if (error.status === 401) return
         if (active && lastError !== error.message) {
           lastError = error.message
           notify(`Stock notifications unavailable: ${error.message}`)
@@ -163,7 +183,9 @@ function App() {
 
   const acknowledgeStockAlert = async (alertId) => {
     try {
-      await restaurantApi.acknowledgeStockAlert(alertId, getApiVenueId(activeVenueId))
+      const apiVenueId = getApiVenueId(activeVenueId)
+      if (!Number.isFinite(apiVenueId) || apiVenueId <= 0) throw new Error('A valid venue is required to acknowledge this alert.')
+      await restaurantApi.acknowledgeStockAlert(alertId, apiVenueId)
       setStockNotifications((current) => current.filter((alert) => String(alert.id) !== String(alertId)))
       setModal((current) => current?.type === 'notifications'
         ? { ...current, stockAlerts: (current.stockAlerts || []).filter((alert) => String(alert.id) !== String(alertId)) }
@@ -215,8 +237,13 @@ function App() {
       return
     }
     updateOrder(order.id, mapApiOrder(updated))
+    const apiVenueId = getApiVenueId(order.venueId)
+    if (!Number.isFinite(apiVenueId) || apiVenueId <= 0) {
+      refresh()
+      notify('Payment was verified, but stock refresh failed: A valid venue is required.')
+      return
+    }
     try {
-      const apiVenueId = getApiVenueId(order.venueId)
       const menuRows = await restaurantApi.getMenu(apiVenueId)
       if (!Array.isArray(menuRows)) throw new Error('The menu endpoint returned an unexpected response.')
       replaceMenuForVenue(order.venueId, menuRows
@@ -230,8 +257,13 @@ function App() {
     }
   }
   const saveMenuEntry = async (form, item, venueId, close) => {
+    const apiVenueId = getApiVenueId(venueId)
+    if (!Number.isFinite(apiVenueId) || apiVenueId <= 0) {
+      notify('A valid venue is required to save this menu item.')
+      return
+    }
     const payload = {
-      venue_id: getApiVenueId(venueId),
+      venue_id: apiVenueId,
       name: form.nameEn,
       name_am: form.nameAm,
       category: form.category,
@@ -282,9 +314,13 @@ function App() {
       notify(tr('invalidRestock'))
       return
     }
+    const apiVenueId = getApiVenueId(item.venueId)
+    if (!Number.isFinite(apiVenueId) || apiVenueId <= 0) {
+      notify('A valid venue is required to restock this item.')
+      return
+    }
     try {
       await restaurantApi.restockMenuItem(item.id, Number(entered))
-      const apiVenueId = getApiVenueId(item.venueId)
       const menuRows = await restaurantApi.getMenu(apiVenueId)
       replaceMenuForVenue(item.venueId, menuRows
         .filter((entry) => Number(entry.venue_id) === apiVenueId)
@@ -296,6 +332,11 @@ function App() {
     }
   }
   const saveStaffMember = async (person, venueId) => {
+    const apiVenueId = getApiVenueId(venueId)
+    if (!Number.isFinite(apiVenueId) || apiVenueId <= 0) {
+      notify('A valid venue is required to save this shift.')
+      return
+    }
     const shiftVenue = data.venues.find((entry) => entry.venueId === venueId) || venue
     const defaultTimes = { Morning: '06:00 – 14:00', 'Afternoon / Evening': '14:00 – 22:00', 'Night shift': '22:00 – 06:00' }
     const [start, end] = (shiftVenue.shiftTimes?.[person.shift] || defaultTimes[person.shift]).split('–').map((time) => time.trim())
@@ -310,7 +351,7 @@ function App() {
     if (endTime <= startTime) endTime.setDate(endTime.getDate() + 1)
     try {
       const payload = {
-        venue_id: getApiVenueId(venueId),
+        venue_id: apiVenueId,
         staff_name: person.name,
         role: person.role,
         station: person.station || null,
@@ -322,7 +363,7 @@ function App() {
         ? await restaurantApi.updateShift(person.id, payload)
         : await restaurantApi.createShift(payload)
       setShifts((current) => [...current.filter((entry) => String(entry.id) !== String(savedShift.id)), savedShift])
-      replaceShiftsForVenue(venueId, [...shifts.filter((entry) => Number(entry.venue_id) === getApiVenueId(venueId) && String(entry.id) !== String(savedShift.id)), savedShift])
+      replaceShiftsForVenue(venueId, [...shifts.filter((entry) => Number(entry.venue_id) === apiVenueId && String(entry.id) !== String(savedShift.id)), savedShift])
       refresh()
       notify(tr('saved'))
     } catch (error) {
@@ -589,11 +630,15 @@ function MenuPage({ tr, language, items, venueId, search, setSearch, refresh, no
   const [stockMovements, setStockMovements] = useState([])
   const [stockSyncError, setStockSyncError] = useState('')
   useEffect(() => {
+    const apiVenueId = getApiVenueId(venueId)
+    if (!Number.isFinite(apiVenueId) || apiVenueId <= 0) {
+      setStockSyncError('A valid venue is required to load stock data.')
+      return undefined
+    }
     let active = true
     let lastError = ''
     const syncStock = async () => {
       try {
-        const apiVenueId = getApiVenueId(venueId)
         const [menuRows, movements] = await Promise.all([
           restaurantApi.getMenu(apiVenueId),
           restaurantApi.getStockMovements(apiVenueId),
@@ -610,6 +655,7 @@ function MenuPage({ tr, language, items, venueId, search, setSearch, refresh, no
         refresh()
         lastError = ''
       } catch (error) {
+        if (error.status === 401) return
         if (active && lastError !== error.message) {
           lastError = error.message
           setStockSyncError(error.message)
