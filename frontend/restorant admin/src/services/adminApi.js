@@ -175,8 +175,8 @@ export function getSession() {
 export async function login(email, password) {
   const response = await restaurantApi.login(email, password)
   const session = saveSession(response)
-  const venueId = session.user.venueId ? String(session.user.venueId)
-    : session.user.restaurantId ? String(session.user.restaurantId) : state.venues[0]?.venueId
+  const assignedVenueId = session.user.venueId ?? session.user.venue_id ?? session.user.restaurantId
+  const venueId = assignedVenueId == null || assignedVenueId === '' ? '' : String(assignedVenueId)
   const saved = { ...session, venueId }
   localStorage.setItem('dineflow-admin-session-v1', JSON.stringify(saved))
   return saved
@@ -190,7 +190,11 @@ export function setActiveVenue(venueId) {
   localStorage.setItem('dineflow-admin-session-v1', JSON.stringify(saved))
   return saved
 }
-export function getActiveVenueId() { return getSession()?.venueId || state.venues[0]?.venueId || '' }
+export function getActiveVenueId() {
+  const session = getSession()
+  const venueId = session?.user?.venue_id ?? session?.user?.venueId ?? session?.venueId
+  return venueId == null ? '' : String(venueId)
+}
 export function replaceVenues(venues) { state.venues = venues.map(mapApiVenue) }
 export function replaceOrdersForVenue(venueId, orders) { state.orders = [...state.orders.filter((item) => item.venueId !== venueId), ...orders] }
 export function replaceMenuForVenue(venueId, items) { state.items = [...state.items.filter((item) => item.venueId !== venueId), ...items] }

@@ -4,7 +4,12 @@ const SESSION_KEY = 'dineflow-admin-session-v1';
 export const SESSION_EXPIRED_EVENT = 'dineflow-admin-session-expired';
 
 export function getSession() {
-  try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); }
+  try {
+    const session = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+    if (!session || typeof session !== 'object' || !session.user || typeof session.user !== 'object') return null;
+    const token = session.token || session.accessToken;
+    return typeof token === 'string' && token ? { ...session, token } : null;
+  }
   catch { return null; }
 }
 export function saveSession(session) {

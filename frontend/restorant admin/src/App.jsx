@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { SESSION_EXPIRED_EVENT } from './api.js'
 import {
@@ -17,6 +17,7 @@ import {
 import { t } from './i18n/translations.js'
 
 const money = (amount) => `ETB ${Number(amount || 0).toLocaleString('en-ET', { maximumFractionDigits: 0 })}`
+const NEW_CATEGORY_OPTION = '__new_category__'
 const stationKey = (station) => ({ 'Hot Kitchen': 'hotKitchen', Grill: 'grill', 'Cold & Bar': 'coldBar', 'Bakery & Injera': 'bakery' })[station] || station
 const statusClass = (status) => status.toLowerCase().replaceAll('_', '-')
 const statusKey = (status) => ({ WAITING_PAYMENT: 'statusAwaitingPayment', SENT_TO_KITCHEN: 'statusSent', PREPARING: 'statusPreparing', READY: 'statusReady', COMPLETED: 'statusCompleted', CANCELLED: 'statusCancelled' })[status]
@@ -30,6 +31,8 @@ function App() {
   const [session, setSession] = useState(getSession)
   const [data, setData] = useState(getSnapshot)
   const [activeVenueId, setActiveVenueId] = useState(getActiveVenueId)
+  const [venuesLoaded, setVenuesLoaded] = useState(false)
+  const [venueLoadMessage, setVenueLoadMessage] = useState('')
   const [language, setLanguage] = useState('EN')
   const [page, setPage] = useState('dashboard')
   const [notice, setNotice] = useState('')
@@ -56,6 +59,8 @@ function App() {
   useEffect(() => {
     if (!session) return undefined
     let active = true
+    setVenuesLoaded(false)
+    setVenueLoadMessage('')
     const apiVenueId = getApiVenueId(activeVenueId)
     const validApiVenueId = Number.isFinite(apiVenueId) && apiVenueId > 0
     const requests = [restaurantApi.getVenues()]
@@ -73,18 +78,28 @@ function App() {
       const failures = []
       const [venuesResult, ...scopedResults] = results
       if (venuesResult.status === 'fulfilled') {
-        const assignedVenueId = Number(session.user.venueId)
-        const availableVenues = Number.isInteger(assignedVenueId) && assignedVenueId > 0
-          ? venuesResult.value.filter((entry) => Number(entry.id) === assignedVenueId)
+        const userVenueId = session.user?.venue_id ?? session.user?.venueId ?? session.venueId
+        const assignedVenueId = userVenueId == null ? '' : String(userVenueId)
+        const venueRows = Array.isArray(venuesResult.value) ? venuesResult.value : []
+        const availableVenues = assignedVenueId
+          ? venueRows.filter((entry) => String(entry.id) === assignedVenueId)
           : []
         replaceVenues(availableVenues)
         const savedVenueId = String(getActiveVenueId())
-        const availableVenue = availableVenues.some((entry) => entry.venueId === savedVenueId)
+        const availableVenue = availableVenues.some((entry) => String(entry.venueId) === savedVenueId)
           ? savedVenueId
           : availableVenues[0]?.venueId
         if (availableVenue && availableVenue !== activeVenueId) setActiveVenueId(availableVenue)
-        if (!availableVenues.length) failures.push('No venue is assigned to this admin account.')
-      } else failures.push(venuesResult.reason.message)
+        if (!availableVenues.length) {
+          const message = venueRows.length ? 'No venue is assigned to this admin account.' : 'The venues endpoint returned no venues.'
+          failures.push(message)
+          setVenueLoadMessage(message)
+        }
+      } else {
+        failures.push(venuesResult.reason.message)
+        setVenueLoadMessage(`Unable to load assigned venue: ${venuesResult.reason.message}`)
+      }
+      setVenuesLoaded(true)
       if (validApiVenueId) {
         const [ordersResult, menuResult, shiftsResult, feedbackResult, tablesResult] = scopedResults
         if (ordersResult.status === 'fulfilled') {
@@ -378,7 +393,11 @@ function App() {
   const alerts = data.items.filter((item) => item.venueId === activeVenueId && ['low', 'out'].includes(item.stockStatus))
 
   if (!session) return <Login language={language} setLanguage={setLanguage} tr={tr} onLogin={onLogin} notice={notice} />
-  if (!venue) return <div className="login-screen"><div className="login-panel"><h2>Loading live venues…</h2>{notice && <p className="login-error">{notice}</p>}</div></div>
+  if (!venue) return <div className="login-screen"><div className="login-panel">
+    <h2>{venuesLoaded ? venueLoadMessage || 'No venue is available for this admin account.' : 'Loading live venues…'}</h2>
+    {venuesLoaded && <button className="button secondary full-button" onClick={signOut}>Sign out</button>}
+    {notice && <p className="login-error">{notice}</p>}
+  </div></div>
 
   const nav = [
     { id: 'dashboard', label: tr('dashboard'), icon: LayoutDashboard, section: 'WORKSPACE' },
@@ -921,7 +940,7 @@ function Modal({ modal, setModal, data, tr, activeVenueId, changeVenue, refresh,
   }
   if (modal.type === 'help') return <ModalFrame close={close} title={tr('helpTitle')}><div className="help-modal-content"><div className="help-modal-icon"><Sparkles size={20} /></div><p>{tr('helpBody')}</p><button className="button primary" onClick={close}>{tr('close')}</button></div></ModalFrame>
   if (modal.type === 'qr-list') return <ModalFrame close={close} title={tr('qrCodes')}><div className="qr-list">{modal.spaces.map((space) => <button key={space.id} onClick={() => setModal({ type: 'qr', space, occupied: space.occupied })}><QrCode size={16} /><span><strong>{space.label}</strong><small>{space.zone}</small></span><ChevronRight size={15} /></button>)}</div></ModalFrame>
-  if (modal.type === 'menu-form') return <MenuForm item={modal.item} venueId={modal.venueId || activeVenueId} close={close} tr={tr} onSave={saveMenuEntry} />
+  if (modal.type === 'menu-form') return <MenuForm item={modal.item} categories={data.items.filter((entry) => String(entry.venueId) === String(modal.venueId || activeVenueId)).map((entry) => entry.category)} venueId={modal.venueId || activeVenueId} close={close} tr={tr} onSave={saveMenuEntry} />
   if (modal.type === 'staff-form') return <StaffForm person={modal.person} venueId={modal.venueId || activeVenueId} close={close} tr={tr} onSave={saveStaffMember} />
   if (modal.type === 'order-edit') return <OrderEditForm order={modal.order} close={close} tr={tr} updateOrder={updateOrder} />
   if (modal.type === 'floor') return <ModalFrame close={close} title={tr('tablesRooms')} wide><FloorGrid tr={tr} setModal={setModal} venueId={activeVenueId} /></ModalFrame>
@@ -949,23 +968,161 @@ function OrderEditForm({ order, close, tr, updateOrder }) {
     <div className="modal-form-actions"><button type="button" className="button secondary" onClick={close}>{tr('cancel')}</button><button className="button primary" type="submit"><Check size={15} />{tr('save')}</button></div>
   </form></ModalFrame>
 }
-function MenuForm({ item, venueId, close, tr, onSave }) {
+function MenuForm({ item, categories, venueId, close, tr, onSave }) {
+  const categoryOptions = [...new Set([...categories, item?.category]
+    .filter((category) => typeof category === 'string' && category.trim())
+    .map((category) => category.trim()))]
+  const currentCategory = typeof item?.category === 'string' ? item.category.trim() : ''
+  const initialCategorySelection = categoryOptions.find((category) => category === currentCategory) || ''
   const [form, setForm] = useState(item
     ? { ...item, imageUrl: item.imageUrl || '' }
     : { nameEn: '', nameAm: '', category: '', price: '', station: KDS_STATIONS[0], prepMins: 15, available: true, imageUrl: '' })
+  const [categorySelection, setCategorySelection] = useState(initialCategorySelection)
+  const [newCategoryName, setNewCategoryName] = useState('')
+  const [imageSource, setImageSource] = useState('upload')
   const [saving, setSaving] = useState(false)
   const [previewFailed, setPreviewFailed] = useState(false)
+  const [previewUrl, setPreviewUrl] = useState('')
+  const [selectedFileName, setSelectedFileName] = useState('')
+  const [uploading, setUploading] = useState(false)
+  const [uploadStatus, setUploadStatus] = useState('')
+  const [uploadError, setUploadError] = useState('')
+  const fileInputRef = useRef(null)
   const change = (key, value) => setForm((current) => ({ ...current, [key]: value }))
+  useEffect(() => {
+    if (!previewUrl.startsWith('blob:')) return undefined
+    return () => URL.revokeObjectURL(previewUrl)
+  }, [previewUrl])
+  const uploadImage = async (file) => {
+    setUploadError('')
+    setUploadStatus('')
+    setPreviewFailed(false)
+    const extension = file.name.split('.').pop()?.toLowerCase()
+    const allowedExtensions = {
+      'image/png': ['png'],
+      'image/jpeg': ['jpg', 'jpeg'],
+      'image/webp': ['webp'],
+    }
+    if (!allowedExtensions[file.type]?.includes(extension)) {
+      setUploadError('Choose a PNG, JPG, or WEBP image.')
+      return
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setUploadError('Image must be 5 MB or smaller.')
+      return
+    }
+    setSelectedFileName(file.name)
+    setPreviewUrl(URL.createObjectURL(file))
+    setUploading(true)
+    setUploadStatus('Uploading image…')
+    try {
+      const body = new FormData()
+      body.append('file', file)
+      body.append('upload_preset', import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || 'dineflow_menu')
+      const response = await fetch('https://api.cloudinary.com/v1_1/fteckj4h/image/upload', {
+        method: 'POST',
+        body,
+      })
+      const payload = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(payload?.error?.message || `Cloudinary upload failed (${response.status}).`)
+      if (typeof payload?.secure_url !== 'string' || !payload.secure_url) {
+        throw new Error('Cloudinary did not return a secure image URL.')
+      }
+      change('imageUrl', payload.secure_url)
+      setUploadStatus('Image uploaded successfully.')
+    } catch (error) {
+      setUploadError(error.message)
+    } finally {
+      setUploading(false)
+    }
+  }
   const submit = async (event) => {
     event.preventDefault()
     setSaving(true)
     try {
-      await onSave(form, item, venueId, close)
+      await onSave({ ...form, category: form.category.trim() }, item, venueId, close)
     } finally {
       setSaving(false)
     }
   }
-  return <ModalFrame close={close} title={item ? `${tr('edit')} menu item` : tr('addItem')}><form className="modal-form" onSubmit={submit}><div className="field-row"><label>{tr('nameEn')}<input required value={form.nameEn} onChange={(event) => change('nameEn', event.target.value)} /></label><label>{tr('nameAm')}<input required value={form.nameAm} onChange={(event) => change('nameAm', event.target.value)} /></label></div><div className="field-row"><label>{tr('category')}<input required value={form.category} onChange={(event) => change('category', event.target.value)} /></label><label>{tr('price')}<input type="number" min="0" required value={form.price} onChange={(event) => change('price', event.target.value)} /></label></div><label>{tr('station')}<select value={form.station} onChange={(event) => change('station', event.target.value)}>{KDS_STATIONS.map((station) => <option key={station}>{station}</option>)}</select></label><div className="field-row"><label>{tr('prepMins')}<input type="number" min="1" required value={form.prepMins} onChange={(event) => change('prepMins', event.target.value)} /></label><label>AVAILABILITY<select value={String(form.available)} onChange={(event) => change('available', event.target.value === 'true')}><option value="true">{tr('available')}</option><option value="false">{tr('unavailable')}</option></select></label></div><label>IMAGE URL<input type="text" inputMode="url" value={form.imageUrl} placeholder="https://... or data:image/..." onChange={(event) => { change('imageUrl', event.target.value); setPreviewFailed(false) }} /></label>{form.imageUrl.trim() && <div className="menu-image-preview">{previewFailed ? <span>Image preview unavailable</span> : <img src={form.imageUrl.trim()} alt={`${form.nameEn || 'Menu item'} preview`} onError={() => setPreviewFailed(true)} />}</div>}<div className="modal-form-actions"><button type="button" className="button secondary" onClick={close}>{tr('cancel')}</button><button className="button primary" type="submit" disabled={saving}><Check size={15} />{tr('save')}</button></div></form></ModalFrame>
+  const imagePreview = imageSource === 'upload' ? previewUrl || form.imageUrl.trim() : form.imageUrl.trim()
+  return <ModalFrame close={close} title={item ? `${tr('edit')} menu item` : tr('addItem')}>
+    <form className="modal-form" onSubmit={submit}>
+      <div className="field-row">
+        <label>{tr('nameEn')}<input required value={form.nameEn} onChange={(event) => change('nameEn', event.target.value)} /></label>
+        <label>{tr('nameAm')}<input required value={form.nameAm} onChange={(event) => change('nameAm', event.target.value)} /></label>
+      </div>
+      <div className="field-row">
+        <div>
+          <label>{tr('category')}<select required value={categorySelection} onChange={(event) => {
+            const value = event.target.value
+            setCategorySelection(value)
+            setNewCategoryName('')
+            change('category', value === NEW_CATEGORY_OPTION ? '' : value)
+          }}>
+            <option value="" disabled>Select category</option>
+            {categoryOptions.map((category) => <option key={category} value={category}>{category}</option>)}
+            <option value={NEW_CATEGORY_OPTION}>+ Add new category</option>
+          </select></label>
+          {categorySelection === NEW_CATEGORY_OPTION && <label className="new-category-field">New category<input required value={newCategoryName} onChange={(event) => {
+            setNewCategoryName(event.target.value)
+            change('category', event.target.value)
+          }} /></label>}
+        </div>
+        <label>{tr('price')}<input type="number" min="0" required value={form.price} onChange={(event) => change('price', event.target.value)} /></label>
+      </div>
+      <label>{tr('station')}<select value={form.station} onChange={(event) => change('station', event.target.value)}>{KDS_STATIONS.map((station) => <option key={station}>{station}</option>)}</select></label>
+      <div className="field-row">
+        <label>{tr('prepMins')}<input type="number" min="1" required value={form.prepMins} onChange={(event) => change('prepMins', event.target.value)} /></label>
+        <label>AVAILABILITY<select value={String(form.available)} onChange={(event) => change('available', event.target.value === 'true')}><option value="true">{tr('available')}</option><option value="false">{tr('unavailable')}</option></select></label>
+      </div>
+      <div className="image-source-field">
+        <span className="image-source-label">IMAGE SOURCE</span>
+        <div className="image-source-toggle" role="group" aria-label="Image source">
+          {['upload', 'url'].map((source) => (
+            <button
+              key={source}
+              type="button"
+              className={imageSource === source ? 'selected' : ''}
+              aria-pressed={imageSource === source}
+              disabled={uploading}
+              onClick={() => {
+                setImageSource(source)
+                setUploadError('')
+                setUploadStatus('')
+              }}
+            >{source === 'upload' ? 'Upload file' : 'Image URL'}</button>
+          ))}
+        </div>
+        {imageSource === 'upload' ? <div className="image-upload-panel">
+          <div className="image-upload-controls">
+            <input
+              ref={fileInputRef}
+              className="image-file-input"
+              type="file"
+              accept="image/*"
+              onChange={(event) => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                if (file) uploadImage(file)
+              }}
+            />
+            <button type="button" className="button secondary" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+              Choose file
+            </button>
+            <span>{selectedFileName || 'PNG, JPG, or WEBP · max 5 MB'}</span>
+          </div>
+          {uploadStatus && <p className="image-upload-status" role="status">{uploadStatus}</p>}
+          {uploadError && <p className="image-upload-error" role="alert">{uploadError}</p>}
+        </div> : <label>IMAGE URL<input type="text" inputMode="url" value={form.imageUrl} placeholder="https://..." onChange={(event) => { change('imageUrl', event.target.value); setPreviewFailed(false) }} /></label>}
+      </div>
+      {imagePreview && <div className="menu-image-preview">{previewFailed ? <span>Image preview unavailable</span> : <img src={imagePreview} alt={`${form.nameEn || 'Menu item'} preview`} onError={() => setPreviewFailed(true)} />}</div>}
+      <div className="modal-form-actions">
+        <button type="button" className="button secondary" onClick={close}>{tr('cancel')}</button>
+        <button className="button primary" type="submit" disabled={saving || uploading || imageSource === 'upload' && Boolean(uploadError)}><Check size={15} />{tr('save')}</button>
+      </div>
+    </form>
+  </ModalFrame>
 }
 function StaffForm({ person, venueId, close, tr, onSave }) {
   const [form, setForm] = useState(person || { name: '', role: 'Kitchen staff', station: KDS_STATIONS[0], shift: 'Morning', active: true })
