@@ -468,6 +468,20 @@ function Login({ language, setLanguage, tr, onLogin, notice }) {
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [resetMode, setResetMode] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState('')
+  const submitLogin = async (event) => {
+    event.preventDefault()
+    setSubmitting(true)
+    setSubmitError('')
+    try {
+      await onLogin(email, password)
+    } catch (error) {
+      setSubmitError(error.message || tr('loginError'))
+    } finally {
+      setSubmitting(false)
+    }
+  }
   return (
     <div className="login-screen">
       <div className="login-visual">
@@ -485,11 +499,11 @@ function Login({ language, setLanguage, tr, onLogin, notice }) {
           <div className="login-icon"><ChefHat size={23} /></div><div className="eyebrow blue-eyebrow">{tr('adminOnly')}</div>
           {!resetMode ? <>
             <h2>{tr('loginTitle')}</h2><p className="muted">{tr('loginSubtitle')}</p>
-            <form onSubmit={(event) => { event.preventDefault(); onLogin(email, password) }}>
+            <form onSubmit={submitLogin} aria-busy={submitting}>
               <label>{tr('email')}<input type="email" placeholder="name@yourvenue.com" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
               <label>{tr('password')}<div className="password-field"><input type={showPassword ? 'text' : 'password'} placeholder="Enter your password" value={password} onChange={(event) => setPassword(event.target.value)} required /><button type="button" className="show-password" onClick={() => setShowPassword(!showPassword)}><Eye size={16} /></button></div></label>
               <button type="button" className="forgot-password-link" onClick={() => setResetMode(true)}>{tr('forgotPassword')}</button>
-              <button type="submit" className="button primary full-button">{tr('signIn')}<ArrowUpRight size={17} /></button>
+              <button type="submit" className="button primary full-button" disabled={submitting}>{submitting ? 'Signing in…' : tr('signIn')}<ArrowUpRight size={17} /></button>
             </form>
             <div className="actor-note"><span className="actor-dot" /> Secure workspace for Restaurant &amp; Hotel Admins</div>
           </> : <AdminPasswordReset
@@ -499,7 +513,7 @@ function Login({ language, setLanguage, tr, onLogin, notice }) {
             onBack={() => setResetMode(false)}
             onLogin={onLogin}
           />}
-          {notice && <div className="login-error">{notice}</div>}
+          {(submitError || notice) && <div className="login-error" role="alert">{submitError || notice}</div>}
         </div>
         <div className="login-footer"><span>© 2025 DineFlow</span><span>Support <span className="footer-dot">·</span> Privacy</span></div>
       </div>
